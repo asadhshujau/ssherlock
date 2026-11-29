@@ -238,7 +238,7 @@ documented in a doc comment, no secrets logged, box ticked here.
 | HOST | 12 | 16 |
 | TERM | 10 | 28 |
 | KEY  | 10 | 15 |
-| FWD  | 0 | 9 |
+| FWD  | 8 | 9 |
 | SNIP | 0 | 10 |
 | SFTP | 0 | 12 |
 | SEC  | 2 | 12 |
@@ -246,6 +246,6 @@ documented in a doc comment, no secrets logged, box ticked here.
 | TEAM | 0 | 8 |
 | AI   | 0 | 6 |
 | APP  | 0 | 16 |
-| **Total** | **47** | **170** |
+| **Total** | **55** | **170** |
 
 Update this table when ticking boxes.
