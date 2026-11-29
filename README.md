@@ -40,6 +40,7 @@ SSH client should do, with no paid tier. Built with [gpui](https://crates.io/cra
   changed key gets a red warning that Enter can't accept. Hosts already in
   `~/.ssh/known_hosts` are trusted without asking. SSHerlock reads that file but never writes
   to it; keys you trust are saved in SSHerlock's own `known_hosts`, in the data folder below.
+  The details of the host under the cursor show the fingerprints of the keys trusted for it.
 - **Staying connected:** keep-alive every 15 seconds with the latency in the status bar, and
   automatic reconnection with backoff when the network drops or the machine sleeps.
 - **Port forwarding:** each host keeps its own rules, edited under **Port forwarding** in the

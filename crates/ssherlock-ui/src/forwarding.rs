@@ -13,7 +13,7 @@ pub mod item;
 pub mod list;
 pub mod model;
 #[cfg(test)]
-mod test_support;
+pub(crate) mod test_support;
 
 pub use editor::{RuleEditor, RuleEditorEvent};
 use gpui::App;

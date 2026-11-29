@@ -10,7 +10,7 @@ use std::sync::Arc;
 use russh::keys::PublicKey;
 
 use crate::SshError;
-use crate::known_hosts::{HostHashing, HostKeyStatus, KnownHostName, KnownHosts};
+use crate::known_hosts::{HostHashing, HostKeyStatus, KnownHostName, KnownHosts, KnownKey};
 
 /// Where host keys are trusted. Cheap to clone; clones share the write lock.
 #[derive(Clone, Debug)]
@@ -53,6 +53,30 @@ impl HostKeys {
             statuses.push(KnownHosts::load(path).await?.check(name, key));
         }
         Ok(combine(statuses))
+    }
+
+    /// The keys trusted for `name` in any file, each once, the writable file's first. A key
+    /// revoked in any file is left out, as [`HostKeys::check`] would refuse it.
+    ///
+    /// # Errors
+    ///
+    /// [`SshError::KnownHostsRead`] if a file exists but can't be read.
+    pub async fn trusted(&self, name: &KnownHostName) -> Result<Vec<KnownKey>, SshError> {
+        let mut trusted: Vec<KnownKey> = Vec::new();
+        let mut revoked = Vec::new();
+        for path in std::iter::once(&self.writable).chain(&self.read_only) {
+            let known = KnownHosts::load(path).await?;
+            trusted.extend(known.trusted(name));
+            revoked.extend(known.revoked(name));
+        }
+        let mut seen: Vec<KnownKey> = Vec::new();
+        for known in trusted {
+            let is_same = |k: &KnownKey| k.key.key_data() == known.key.key_data();
+            if !revoked.iter().any(is_same) && !seen.iter().any(is_same) {
+                seen.push(known);
+            }
+        }
+        Ok(seen)
     }
 
     /// Records that the user trusts `key` for `name`, replacing any stale key of the same
@@ -110,7 +134,7 @@ mod tests {
     use pretty_assertions::assert_eq;
 
     use super::*;
-    use crate::known_hosts::{KnownKey, KnownKeyLocation};
+    use crate::known_hosts::KnownKeyLocation;
 
     const ED25519: &str = include_str!("../tests/fixtures/id_ed25519.pub");
     const OTHER: &str = include_str!("../tests/fixtures/id_unauthorized.pub");
@@ -210,6 +234,44 @@ mod tests {
         // The read-only file is never touched.
         let untouched = tokio::fs::read_to_string(&openssh).await.unwrap();
         assert_eq!(untouched, format!("example.com {}", OTHER.trim()));
+
+        tokio::fs::remove_dir_all(&dir).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn trusted_keys_come_once_each_and_never_revoked() {
+        let dir = std::env::temp_dir().join(format!("ssherlock-trusted-{}", std::process::id()));
+        tokio::fs::create_dir_all(&dir).await.unwrap();
+        let (writable, openssh) = (dir.join("known_hosts"), dir.join("ssh_known_hosts"));
+        let name = KnownHostName::new("example.com", 22);
+        let (ed, other) = (ED25519.trim(), OTHER.trim());
+        let keys = HostKeys::new(&writable, vec![openssh.clone()], HostHashing::Plain);
+        let lines = async |keys: &HostKeys| {
+            keys.trusted(&name)
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|k| (k.at.path, k.at.line))
+                .collect::<Vec<_>>()
+        };
+
+        assert_eq!(lines(&keys).await, [], "missing files hold no keys");
+
+        tokio::fs::write(&writable, format!("example.com {ed}\n"))
+            .await
+            .unwrap();
+        tokio::fs::write(&openssh, format!("example.com {ed}\nexample.com {other}\n"))
+            .await
+            .unwrap();
+        assert_eq!(
+            lines(&keys).await,
+            [(writable.clone(), 1), (openssh.clone(), 2)]
+        );
+
+        tokio::fs::write(&openssh, format!("@revoked example.com {ed}\n"))
+            .await
+            .unwrap();
+        assert_eq!(lines(&keys).await, [], "revoked in one file is revoked");
 
         tokio::fs::remove_dir_all(&dir).await.unwrap();
     }
