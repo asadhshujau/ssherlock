@@ -304,7 +304,7 @@ impl HostList {
         }
         let host_keys = cx
             .try_global::<SshEnvironment>()
-            .map(SshEnvironment::host_keys);
+            .map(|env| env.host_keys.clone());
         let tokio = cx.try_global::<TokioHandle>().map(|t| t.handle().clone());
         let (Some(host_keys), Some(tokio)) = (host_keys, tokio) else {
             self.host_keys_task = None;
@@ -1654,12 +1654,12 @@ mod tests {
         std::fs::write(&known_hosts, format!("[a.example.com]:2222 {KEY}")).unwrap();
         cx.update(|cx| {
             cx.set_global(TokioHandle::new(runtime.handle().clone()));
-            cx.set_global(SshEnvironment {
-                known_hosts: known_hosts.clone(),
-                read_only_known_hosts: Vec::new(),
-                ssh_dir: None,
-                local_user: None,
-            });
+            cx.set_global(SshEnvironment::new(
+                known_hosts.clone(),
+                Vec::new(),
+                None,
+                None,
+            ));
         });
         // The port the key is stored under comes from the group.
         let mut group = Group::new("prod", None, at(0));

@@ -16,6 +16,7 @@ mod harness;
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -215,10 +216,18 @@ async fn echo_server() -> (Port, JoinHandle<()>) {
     (port, task)
 }
 
-/// A port that was free a moment ago.
+/// A port nothing listens on, for a forward to bind later. It comes from below the ranges Linux
+/// (32768+) and macOS (49152+) pick ports from, so no other test's `:0` listener or outgoing
+/// connection can take it meanwhile, and the counter never gives the same one twice.
 async fn free_port() -> Port {
-    let probe = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    Port::new(probe.local_addr().unwrap().port()).unwrap()
+    static NEXT: AtomicU16 = AtomicU16::new(20_000);
+    loop {
+        let port = NEXT.fetch_add(1, Ordering::Relaxed);
+        assert!(port < 30_000, "no free port for the test");
+        if TcpListener::bind(("127.0.0.1", port)).await.is_ok() {
+            return Port::new(port).unwrap();
+        }
+    }
 }
 
 fn localhost(port: Port) -> Destination {

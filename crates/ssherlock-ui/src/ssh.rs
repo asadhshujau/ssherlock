@@ -90,7 +90,7 @@ pub fn prepare_connection(
                 AuthMethod::with_saved(saved.key, saved.password, key_files),
             );
             config.passphrases = cx.try_global::<Passphrases>().map(|p| p.0.clone());
-            let host_keys = env.host_keys();
+            let host_keys = env.host_keys;
             Ok(ConnectionSetup {
                 config,
                 host_keys,
@@ -150,10 +150,9 @@ fn host_label(target: &ConnectTarget, port: u16) -> String {
 /// connect.
 #[derive(Clone, Debug)]
 pub struct SshEnvironment {
-    /// SSHerlock's own `known_hosts`, where newly trusted keys are saved.
-    pub known_hosts: PathBuf,
-    /// Other `known_hosts` files honoured but never written (e.g. `~/.ssh/known_hosts`).
-    pub read_only_known_hosts: Vec<PathBuf>,
+    /// The trusted host keys. Every connection uses clones of this one, because clones share
+    /// the lock that keeps two connections from overwriting each other's newly trusted keys.
+    pub host_keys: HostKeys,
     /// `~/.ssh`, for the default key files; `None` if there's no home directory.
     pub ssh_dir: Option<PathBuf>,
     /// The local user name, used when the quick connect text has no `user@`.
@@ -163,13 +162,20 @@ pub struct SshEnvironment {
 impl Global for SshEnvironment {}
 
 impl SshEnvironment {
-    /// The `known_hosts` files to check host keys against.
-    pub fn host_keys(&self) -> HostKeys {
-        HostKeys::new(
-            self.known_hosts.clone(),
-            self.read_only_known_hosts.clone(),
-            HostHashing::Hashed,
-        )
+    /// The environment with SSHerlock's own `known_hosts`, where newly trusted keys are saved
+    /// (hashed), and `read_only` ones that are honoured but never written (e.g.
+    /// `~/.ssh/known_hosts`).
+    pub fn new(
+        known_hosts: impl Into<PathBuf>,
+        read_only: Vec<PathBuf>,
+        ssh_dir: Option<PathBuf>,
+        local_user: Option<String>,
+    ) -> Self {
+        Self {
+            host_keys: HostKeys::new(known_hosts, read_only, HostHashing::Hashed),
+            ssh_dir,
+            local_user,
+        }
     }
 }
 
@@ -252,7 +258,7 @@ pub fn init(cx: &mut App) {
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used)]
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
     use ssherlock_core::keychain::KeyKind;
     use ssherlock_core::{ExposeSecret as _, Timestamp};
@@ -305,5 +311,69 @@ mod tests {
             .unwrap()
             .vault;
         assert!(saved.open(&[key], &other).is_err());
+    }
+
+    /// Keys trusted in several tabs at once are all kept: every connection shares one write lock.
+    #[gpui::test]
+    fn keys_trusted_by_several_connections_at_once_are_all_kept(cx: &mut gpui::TestAppContext) {
+        use ssherlock_ssh::known_hosts::KnownHostName;
+
+        const TABS: u16 = 24;
+        const KEY: &str = include_str!("../../ssherlock-ssh/tests/fixtures/id_ed25519.pub");
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(4)
+            .enable_all()
+            .build()
+            .unwrap();
+        let dir = std::env::temp_dir().join(format!("ssherlock-trust-{}", Id::<()>::generate()));
+        cx.update(|cx| {
+            cx.set_global(TokioHandle::new(runtime.handle().clone()));
+            cx.set_global(SshEnvironment::new(
+                dir.join("known_hosts"),
+                Vec::new(),
+                None,
+                Some("tester".into()),
+            ));
+        });
+        let target = ConnectTarget {
+            user: None,
+            address: "127.0.0.1".parse().unwrap(),
+            port: None,
+        };
+        let tabs: Vec<HostKeys> = (0..TABS)
+            .map(|_| {
+                cx.update(|cx| prepare_connection(&target, &ConnectOptions::default(), cx))
+                    .setup
+                    .unwrap()
+                    .host_keys
+            })
+            .collect();
+        let name = |tab: u16| KnownHostName::new("example.com", 2000 + tab);
+        let key = russh::keys::PublicKey::from_openssh(KEY.trim()).unwrap();
+
+        let lost = runtime.block_on(async {
+            let writes: Vec<_> = tabs
+                .iter()
+                .cloned()
+                .zip(0..)
+                .map(|(keys, tab)| {
+                    let key = key.clone();
+                    tokio::spawn(async move { keys.trust(&name(tab), &key).await })
+                })
+                .collect();
+            for write in writes {
+                // A failed write shows up below as a lost key.
+                let _ = write.await.unwrap();
+            }
+            let mut lost = Vec::new();
+            for tab in 0..TABS {
+                if tabs[0].trusted(&name(tab)).await.unwrap().is_empty() {
+                    lost.push(tab);
+                }
+            }
+            lost
+        });
+        assert_eq!(lost, Vec::<u16>::new());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
