@@ -839,12 +839,12 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("ssherlock-ui-qc-{}", std::process::id()));
         cx.update(|cx| {
             cx.set_global(crate::runtime::TokioHandle::new(runtime.handle().clone()));
-            cx.set_global(crate::ssh::SshEnvironment {
-                known_hosts: dir.join("known_hosts"),
-                read_only_known_hosts: Vec::new(),
-                ssh_dir: None,
-                local_user: Some("tester".into()),
-            });
+            cx.set_global(crate::ssh::SshEnvironment::new(
+                dir.join("known_hosts"),
+                Vec::new(),
+                None,
+                Some("tester".into()),
+            ));
         });
         let (pane, cx) = pane(cx);
         cx.dispatch_action(QuickConnect);
@@ -955,12 +955,12 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("ssherlock-ui-hosts-{}", std::process::id()));
         cx.update(|cx| {
             cx.set_global(crate::runtime::TokioHandle::new(runtime.handle().clone()));
-            cx.set_global(crate::ssh::SshEnvironment {
-                known_hosts: dir.join("known_hosts"),
-                read_only_known_hosts: Vec::new(),
-                ssh_dir: None,
-                local_user: Some("tester".into()),
-            });
+            cx.set_global(crate::ssh::SshEnvironment::new(
+                dir.join("known_hosts"),
+                Vec::new(),
+                None,
+                Some("tester".into()),
+            ));
         });
         let mut host = ssherlock_core::hosts::Host::new(
             "127.0.0.1".parse().unwrap(),

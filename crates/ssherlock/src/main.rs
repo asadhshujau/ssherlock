@@ -31,12 +31,12 @@ fn main() -> anyhow::Result<()> {
         .map(|dirs| (dirs.database(), dirs.vault_key()));
     let ssh = dirs.as_ref().map(|dirs| {
         let ssh_dir = dirs::ssh_dir();
-        ssherlock_ui::ssh::SshEnvironment {
-            known_hosts: dirs.known_hosts(),
-            read_only_known_hosts: ssh_dir.iter().map(|dir| dir.join("known_hosts")).collect(),
+        ssherlock_ui::ssh::SshEnvironment::new(
+            dirs.known_hosts(),
+            ssh_dir.iter().map(|dir| dir.join("known_hosts")).collect(),
             ssh_dir,
-            local_user: dirs::local_user(),
-        }
+            dirs::local_user(),
+        )
     });
 
     gpui::Application::new().run(move |cx| {

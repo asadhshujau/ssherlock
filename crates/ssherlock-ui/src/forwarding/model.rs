@@ -401,12 +401,12 @@ mod tests {
         cx.update(|cx| {
             crate::notify::init(cx);
             cx.set_global(crate::runtime::TokioHandle::new(runtime.handle().clone()));
-            cx.set_global(crate::ssh::SshEnvironment {
-                known_hosts: dir.join("known_hosts"),
-                read_only_known_hosts: Vec::new(),
-                ssh_dir: None,
-                local_user: Some("tester".into()),
-            });
+            cx.set_global(crate::ssh::SshEnvironment::new(
+                dir.join("known_hosts"),
+                Vec::new(),
+                None,
+                Some("tester".into()),
+            ));
             HostsModel::install(store, cx);
         });
         let forwards = cx.update(ForwardsModel::install);
