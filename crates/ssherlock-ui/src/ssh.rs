@@ -90,11 +90,7 @@ pub fn prepare_connection(
                 AuthMethod::with_saved(saved.key, saved.password, key_files),
             );
             config.passphrases = cx.try_global::<Passphrases>().map(|p| p.0.clone());
-            let host_keys = HostKeys::new(
-                env.known_hosts,
-                env.read_only_known_hosts,
-                HostHashing::Hashed,
-            );
+            let host_keys = env.host_keys();
             Ok(ConnectionSetup {
                 config,
                 host_keys,
@@ -165,6 +161,17 @@ pub struct SshEnvironment {
 }
 
 impl Global for SshEnvironment {}
+
+impl SshEnvironment {
+    /// The `known_hosts` files to check host keys against.
+    pub fn host_keys(&self) -> HostKeys {
+        HostKeys::new(
+            self.known_hosts.clone(),
+            self.read_only_known_hosts.clone(),
+            HostHashing::Hashed,
+        )
+    }
+}
 
 /// How to connect beyond where and as whom: the per-host choices a saved host resolves to
 /// (CONN-17, CONN-18, KEY-01…03). Quick connect uses the defaults.

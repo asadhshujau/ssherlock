@@ -414,6 +414,27 @@ impl KnownHosts {
         }
     }
 
+    /// The keys trusted for `name`, in file order. Certificate authorities aren't host keys, so
+    /// they're left out; so are `@revoked` keys, which [`KnownHosts::revoked`] lists.
+    pub fn trusted(&self, name: &KnownHostName) -> Vec<KnownKey> {
+        self.keys_marked(name, None)
+    }
+
+    /// The keys marked `@revoked` for `name`.
+    pub fn revoked(&self, name: &KnownHostName) -> Vec<KnownKey> {
+        self.keys_marked(name, Some(Marker::Revoked))
+    }
+
+    fn keys_marked(&self, name: &KnownHostName, marker: Option<Marker>) -> Vec<KnownKey> {
+        self.entries()
+            .filter(|(_, entry)| entry.marker == marker && entry.hosts.matches(name))
+            .map(|(index, entry)| KnownKey {
+                at: self.location(index),
+                key: entry.key.clone(),
+            })
+            .collect()
+    }
+
     /// Appends an entry trusting `key` for `name`.
     ///
     /// # Errors
@@ -675,6 +696,44 @@ mod tests {
                 "{pattern:?} vs {text:?}"
             );
         }
+    }
+
+    #[test]
+    fn listing_a_hosts_keys() {
+        let ed = bare(ED25519);
+        let ec = bare(ECDSA);
+        let other = bare(OTHER_ED25519);
+        let text = format!(
+            "# comment\n\
+             example.com {ed}\n\
+             other.com {other}\n\
+             *.com,!other.com {ec}\n\
+             @revoked example.com {other}\n\
+             @cert-authority example.com {other}\n\
+             [example.com]:2222 {other}\n"
+        );
+        let known = file(&text);
+        let lines = |keys: Vec<KnownKey>| keys.iter().map(|k| k.at.line).collect::<Vec<_>>();
+        for (host, port, trusted, revoked) in [
+            ("example.com", 22, vec![2, 4], vec![5]),
+            ("EXAMPLE.com", 22, vec![2, 4], vec![5]),
+            ("other.com", 22, vec![3], vec![]),
+            ("example.com", 2222, vec![7], vec![]),
+            ("example.org", 22, vec![], vec![]),
+        ] {
+            let name = name(host, port);
+            assert_eq!(lines(known.trusted(&name)), trusted, "{host}:{port}");
+            assert_eq!(lines(known.revoked(&name)), revoked, "{host}:{port}");
+        }
+        let hashed = file(OPENSSH_HASHED);
+        assert_eq!(
+            hashed
+                .trusted(&name("example.com", 22))
+                .iter()
+                .map(KnownKey::fingerprint)
+                .collect::<Vec<_>>(),
+            [fingerprint(&key(ED25519))]
+        );
     }
 
     #[test]

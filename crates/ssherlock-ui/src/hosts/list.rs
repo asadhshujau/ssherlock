@@ -11,13 +11,14 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, AppContext as _, ClickEvent, Context, Entity, EventEmitter, FocusHandle,
     Focusable, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Render,
-    ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
-    div,
+    ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
+    Window, div,
 };
 use ssherlock_core::forwarding::ForwardRule;
 use ssherlock_core::hosts::search::{self, HostQuery, Scope, SortOrder};
 use ssherlock_core::hosts::{BulkEdit, Change, Group, GroupTree, Host, resolve};
 use ssherlock_core::{ConnectTarget, Id, Timestamp, time};
+use ssherlock_ssh::known_hosts::KnownHostName;
 
 use super::actions::{
     ChangeSort, ClearSearch, ClearSelection, CollapseGroup, ConnectSelected, DeleteForever,
@@ -27,7 +28,7 @@ use super::actions::{
     ToggleSelected, TrashGroup, TrashSelected,
 };
 use super::connect::{ConnectRequest, target_text};
-use super::detail::{CaseFile, case_file};
+use super::detail::{CaseFile, TrustedKey, TrustedKeys, case_file};
 use super::editor::{EditorMode, HostEditor, HostEditorEvent, Saved};
 use super::item::{HostItem, HostSummary, Layout, mark};
 use super::model::{HostsModel, LoadState};
@@ -39,7 +40,9 @@ use crate::components::{
 };
 use crate::forwarding::{ForwardsModel, PortAuthority, PortAuthorityEvent};
 use crate::keychain::{IdentityList, KeyList, KeyListEvent};
+use crate::runtime::TokioHandle;
 use crate::ssh::SshEnvironment;
+use crate::terminal::mono_family;
 use crate::theme::{ActiveTheme as _, Theme};
 
 /// How many recent hosts the strip above "All hosts" shows (APP-16).
@@ -84,6 +87,10 @@ pub struct HostList {
     pub(crate) port_authority: Option<Entity<PortAuthority>>,
     /// A host just saved, to put the cursor on once it shows up.
     pending_cursor: Option<Id<Host>>,
+    /// The `known_hosts` name of the host under the cursor, and the keys trusted for it.
+    host_keys: Option<(KnownHostName, TrustedKeys)>,
+    /// Reading them; replacing it drops a read that's no longer wanted.
+    host_keys_task: Option<Task<()>>,
     nav_focus: FocusHandle,
     list_focus: FocusHandle,
     list_scroll: ScrollHandle,
@@ -133,7 +140,18 @@ impl HostList {
                     });
                 }
             }),
-            cx.observe(&model, |list, _, cx| list.refresh(cx)),
+            cx.observe(&model, |list, _, cx| {
+                list.refresh(cx);
+                list.load_host_keys(cx);
+            }),
+            // Every cursor move notifies, so the details follow the cursor however it moved.
+            cx.observe_self(|list, cx| {
+                if list.host_keys.as_ref().map(|(name, _)| name)
+                    != list.cursor_known_host(cx).as_ref()
+                {
+                    list.load_host_keys(cx);
+                }
+            }),
             cx.subscribe(&search, |list, _, event: &TextInputEvent, cx| {
                 if let TextInputEvent::Changed(_) = event {
                     list.refresh(cx);
@@ -155,6 +173,11 @@ impl HostList {
                 },
             ));
         }
+        let list_focus = cx.focus_handle().tab_stop(true);
+        // A key may have been accepted in a terminal tab since the page was last in front.
+        subscriptions.push(cx.on_focus_in(&list_focus, window, |list, _, cx| {
+            list.load_host_keys(cx);
+        }));
         let mut list = Self {
             model,
             search,
@@ -171,8 +194,10 @@ impl HostList {
             identities,
             port_authority,
             pending_cursor: None,
+            host_keys: None,
+            host_keys_task: None,
             nav_focus: cx.focus_handle().tab_stop(true),
-            list_focus: cx.focus_handle().tab_stop(true),
+            list_focus,
             list_scroll: ScrollHandle::new(),
             _subscriptions: subscriptions,
         };
@@ -251,6 +276,66 @@ impl HostList {
             self.after_cursor_move(cx);
         }
         cx.notify();
+    }
+
+    /// The `known_hosts` name of the host whose details show.
+    fn cursor_known_host(&self, cx: &App) -> Option<KnownHostName> {
+        let cursor = self.selection.cursor()?;
+        let host = self.visible.iter().find(|h| h.id == cursor)?;
+        let model = self.model.read(cx);
+        let tree = GroupTree::new(model.groups());
+        let effective = resolve(host, &tree.ancestors(host.group), model.identities());
+        Some(KnownHostName::new(
+            &effective.address.to_string(),
+            effective.settings.port.value.get(),
+        ))
+    }
+
+    /// Reads the keys trusted for the host under the cursor, on Tokio. The keys shown for the
+    /// same host stay up meanwhile.
+    fn load_host_keys(&mut self, cx: &mut Context<Self>) {
+        let Some(name) = self.cursor_known_host(cx) else {
+            self.host_keys = None;
+            self.host_keys_task = None;
+            return;
+        };
+        if self.host_keys.as_ref().is_none_or(|(n, _)| *n != name) {
+            self.host_keys = Some((name.clone(), TrustedKeys::Unread));
+        }
+        let host_keys = cx
+            .try_global::<SshEnvironment>()
+            .map(SshEnvironment::host_keys);
+        let tokio = cx.try_global::<TokioHandle>().map(|t| t.handle().clone());
+        let (Some(host_keys), Some(tokio)) = (host_keys, tokio) else {
+            self.host_keys_task = None;
+            return;
+        };
+        let read = {
+            let name = name.clone();
+            tokio.spawn(async move { host_keys.trusted(&name).await })
+        };
+        self.host_keys_task = Some(cx.spawn(async move |this, cx| {
+            let trusted = match read.await {
+                Ok(Ok(keys)) => TrustedKeys::Read(keys.iter().map(TrustedKey::from).collect()),
+                Ok(Err(error)) => {
+                    tracing::warn!(%error, "could not read the host's trusted keys");
+                    TrustedKeys::Unreadable(error.to_string().into())
+                }
+                // Only when the app is shutting down.
+                Err(error) => {
+                    tracing::warn!(%error, "reading the host's trusted keys was cut short");
+                    return;
+                }
+            };
+            // An error means the page is gone, and nobody is left to show it to.
+            let _ = this.update(cx, |list, cx| {
+                let loaded = Some((name, trusted));
+                if list.host_keys != loaded {
+                    list.host_keys = loaded;
+                    cx.notify();
+                }
+            });
+        }));
     }
 
     /// Shows `section`, as choosing it in the navigation column does.
@@ -826,6 +911,7 @@ impl HostList {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let now = Timestamp::now();
+        let mono = mono_family(theme, window, cx);
         let local_user = cx
             .try_global::<SshEnvironment>()
             .and_then(|env| env.local_user.clone());
@@ -1248,12 +1334,23 @@ impl HostList {
                     .group
                     .filter(|g| tree.get(*g).is_some())
                     .map(|g| tree.path(g));
-                let file =
-                    CaseFile::new(host, summarise(host), group, model.open_sessions(host.id));
+                let trusted_keys = self
+                    .host_keys
+                    .as_ref()
+                    .map(|(_, keys)| keys.clone())
+                    .unwrap_or_default();
+                let file = CaseFile::new(
+                    host,
+                    summarise(host),
+                    group,
+                    model.open_sessions(host.id),
+                    trusted_keys,
+                );
                 let id = host.id;
                 case_file(
                     file,
                     theme,
+                    &mono,
                     now,
                     cx.listener(move |list, _, _, cx| list.connect(&[id], cx)),
                     cx.listener(move |list, _, window, cx| {
@@ -1539,6 +1636,81 @@ mod tests {
         assert_eq!(requests.len(), 3);
         cx.simulate_keystrokes("escape");
         assert_eq!(f.list.read_with(cx, |l, _| l.selection.count()), 0);
+    }
+
+    #[gpui::test]
+    fn the_details_show_the_trusted_host_key_under_the_cursor(cx: &mut TestAppContext) {
+        use crate::forwarding::test_support::wait_until;
+
+        const KEY: &str = include_str!("../../../ssherlock-ssh/tests/fixtures/id_ed25519.pub");
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let dir = std::env::temp_dir().join(format!("ssherlock-casefile-{}", Id::<()>::generate()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let known_hosts = dir.join("known_hosts");
+        std::fs::write(&known_hosts, format!("[a.example.com]:2222 {KEY}")).unwrap();
+        cx.update(|cx| {
+            cx.set_global(TokioHandle::new(runtime.handle().clone()));
+            cx.set_global(SshEnvironment {
+                known_hosts: known_hosts.clone(),
+                read_only_known_hosts: Vec::new(),
+                ssh_dir: None,
+                local_user: None,
+            });
+        });
+        // The port the key is stored under comes from the group.
+        let mut group = Group::new("prod", None, at(0));
+        group.settings.port = Port::new(2222);
+        let mut a = host("a", "a.example.com");
+        a.group = Some(group.id);
+        let b = host("b", "b.example.com");
+        let (f, cx) = page(&[a, b], &[group], cx);
+        let keys = |cx: &mut VisualTestContext| {
+            f.list.read_with(cx, |list, _| match &list.host_keys {
+                Some((_, TrustedKeys::Read(keys))) => Some(
+                    keys.iter()
+                        .map(|k| (k.algorithm.to_string(), k.fingerprint.to_string()))
+                        .collect::<Vec<_>>(),
+                ),
+                _ => None,
+            })
+        };
+        let trusted = vec![(
+            "ssh-ed25519".to_owned(),
+            ssherlock_ssh::keys::fingerprints(KEY).unwrap().sha256,
+        )];
+
+        assert_eq!(cursor_title(&f.list, cx).as_deref(), Some("a"));
+        wait_until(cx, "a's key", |cx| keys(cx) == Some(trusted.clone()));
+
+        cx.simulate_keystrokes("down");
+        assert_eq!(cursor_title(&f.list, cx).as_deref(), Some("b"));
+        wait_until(cx, "b's keys", |cx| keys(cx) == Some(Vec::new()));
+
+        // A key accepted elsewhere shows once the model next changes, as a tab closing makes it.
+        std::fs::write(&known_hosts, format!("b.example.com {KEY}")).unwrap();
+        f.model.update(cx, |_, cx| cx.notify());
+        wait_until(cx, "b's new key", |cx| keys(cx) == Some(trusted.clone()));
+
+        // ...and when the page gets focus back, with nothing else changed.
+        // (Focus events only reach an active window.)
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        wait_until(cx, "the activation's own reload", |cx| {
+            keys(cx) == Some(trusted.clone())
+        });
+        f.list
+            .update_in(cx, |list, window, _| list.nav_focus.focus(window));
+        cx.run_until_parked();
+        std::fs::write(&known_hosts, "").unwrap();
+        f.list
+            .update_in(cx, |list, window, _| list.list_focus.focus(window));
+        wait_until(cx, "b's key to go", |cx| keys(cx) == Some(Vec::new()));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[gpui::test]

@@ -59,8 +59,7 @@ documented in a doc comment, no secrets logged, box ticked here.
 - [x] **HOST-09** Trash with restore and permanent delete (Pro)
 - [ ] **HOST-10** Per-host terminal overrides: theme, font, charset, cursor (Pro)
 - [x] **HOST-11** Per-host saved port-forwarding rules (see FWD) (Pro)
-- [~] **HOST-12** Host "Case File" detail panel: notes, last connected, key fingerprint, open sessions (Free)
-  _Left: the host's key fingerprint from `known_hosts`, with the keychain's key views (KEY-13, Phase 4)._
+- [x] **HOST-12** Host "Case File" detail panel: notes, last connected, key fingerprint, open sessions (Free)
 - [x] **HOST-13** Multi-select → connect to all (Free)
 - [x] **HOST-14** Keyboard-only navigation and editing of the whole host list (Free)
 - [ ] **HOST-15** Detect OS / distro on connect and show icon (Free)
@@ -236,7 +235,7 @@ documented in a doc comment, no secrets logged, box ticked here.
 | Area | Done | Total |
 |------|------|-------|
 | CONN | 13 | 27 |
-| HOST | 10 | 16 |
+| HOST | 12 | 16 |
 | TERM | 10 | 28 |
 | KEY  | 10 | 15 |
 | FWD  | 0 | 9 |
@@ -247,6 +246,6 @@ documented in a doc comment, no secrets logged, box ticked here.
 | TEAM | 0 | 8 |
 | AI   | 0 | 6 |
 | APP  | 0 | 16 |
-| **Total** | **45** | **170** |
+| **Total** | **47** | **170** |
 
 Update this table when ticking boxes.
