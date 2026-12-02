@@ -13,6 +13,7 @@ mod keychain;
 mod migrations;
 mod repository;
 mod rows;
+mod snippets;
 mod store;
 mod trash;
 pub mod vault;

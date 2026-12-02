@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use ssherlock_core::forwarding::ForwardRuleError;
 use ssherlock_core::hosts::{GroupError, HostError};
 use ssherlock_core::keychain::{IdentityError, KeyError};
+use ssherlock_core::snippets::{SnippetError, SnippetPackageError};
 
 use crate::KeyLocation;
 
@@ -96,6 +97,12 @@ pub enum StoreError {
         /// The rule's id.
         rule: String,
     },
+    /// A snippet failed validation and wasn't saved.
+    #[error("could not save the snippet")]
+    InvalidSnippet(#[from] SnippetError),
+    /// A snippet package failed validation and wasn't saved.
+    #[error("could not save the snippet package")]
+    InvalidSnippetPackage(#[from] SnippetPackageError),
     /// The trash entry to restore doesn't exist (it was already restored or emptied).
     #[error("the trash entry {0} no longer exists")]
     TrashEntryGone(String),
