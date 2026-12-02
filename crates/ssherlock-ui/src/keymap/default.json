@@ -52,6 +52,7 @@
       "shift-n": "hosts::NewGroup",
       "e": "hosts::EditSelected",
       "f2": "hosts::EditSelected",
+      "r": "hosts::RunSnippetOnHosts",
       "delete": "hosts::TrashGroup"
     }
   },
@@ -80,6 +81,7 @@
       "secondary-a": "hosts::SelectAll",
       "escape": "hosts::ClearSelection",
       "enter": "hosts::ConnectSelected",
+      "r": "hosts::RunSnippetOnHosts",
       "f": "hosts::ToggleFavourite",
       "delete": "hosts::TrashSelected",
       "backspace": "hosts::TrashSelected",

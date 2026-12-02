@@ -31,6 +31,9 @@ actions!(
         ClearSelection,
         /// Connects to the selected hosts, each in its own tab.
         ConnectSelected,
+        /// Chooses a snippet and runs it on the selected hosts at once, or, from the navigation
+        /// column, on every host in the section shown (SNIP-05).
+        RunSnippetOnHosts,
         /// Marks the selected hosts as favourites, or unmarks them.
         ToggleFavourite,
         /// Moves the selected hosts to the trash.

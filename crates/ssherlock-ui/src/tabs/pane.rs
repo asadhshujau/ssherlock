@@ -18,7 +18,7 @@ use crate::forwarding::ForwardsModel;
 use crate::hosts::{ConnectRequest, HostList, HostListEvent, HostsModel};
 use crate::notify;
 use crate::snippets::actions::RunSnippet;
-use crate::snippets::{SnippetLauncher, SnippetLauncherEvent};
+use crate::snippets::{SnippetLauncher, SnippetLauncherEvent, SnippetRun, SnippetRunRequest};
 use crate::ssh::actions::QuickConnect;
 use crate::ssh::{ConnectOptions, QuickConnectBar, QuickConnectEvent, RemoteTerminal};
 use crate::terminal::{TerminalView, TerminalViewEvent};
@@ -29,10 +29,11 @@ const DEFAULT_TITLE: &str = "Terminal";
 /// The title of the hosts page's tab, and of the window while it's shown.
 const HOSTS_TITLE: &str = "Hosts";
 
-/// What a tab shows: a shell on this machine or on a server.
+/// What a tab shows: a shell on this machine or on a server, or a snippet running on hosts.
 enum TabView {
     Local(Entity<TerminalView>),
     Remote(Entity<RemoteTerminal>),
+    Run(Entity<SnippetRun>),
 }
 
 impl TabView {
@@ -40,6 +41,7 @@ impl TabView {
         match self {
             Self::Local(view) => view.entity_id(),
             Self::Remote(view) => view.entity_id(),
+            Self::Run(view) => view.entity_id(),
         }
     }
 
@@ -47,6 +49,7 @@ impl TabView {
         match self {
             Self::Local(view) => view.focus_handle(cx),
             Self::Remote(view) => view.focus_handle(cx),
+            Self::Run(view) => view.focus_handle(cx),
         }
     }
 
@@ -58,14 +61,16 @@ impl TabView {
                 let view = view.read(cx);
                 view.title(cx).or_else(|| Some(view.label().clone()))
             }
+            Self::Run(view) => Some(view.read(cx).title().clone()),
         }
     }
 
-    /// The terminal the tab shows.
-    fn terminal(&self, cx: &gpui::App) -> Entity<TerminalView> {
+    /// The terminal the tab shows, if it shows one.
+    fn terminal(&self, cx: &gpui::App) -> Option<Entity<TerminalView>> {
         match self {
-            Self::Local(view) => view.clone(),
-            Self::Remote(view) => view.read(cx).terminal().clone(),
+            Self::Local(view) => Some(view.clone()),
+            Self::Remote(view) => Some(view.read(cx).terminal().clone()),
+            Self::Run(_) => None,
         }
     }
 
@@ -73,6 +78,7 @@ impl TabView {
         match self {
             Self::Local(view) => view.clone().into_any_element(),
             Self::Remote(view) => view.clone().into_any_element(),
+            Self::Run(view) => view.clone().into_any_element(),
         }
     }
 }
@@ -226,6 +232,7 @@ impl Pane {
                     self.open_saved_host(request, window, cx);
                 }
             }
+            HostListEvent::RunSnippet(request) => self.open_run(request, window, cx),
             HostListEvent::ExportKey { request, key } => {
                 let view = self.open_saved_host(request, window, cx);
                 let key = HostsModel::global(cx).and_then(|m| m.read(cx).key(*key).cloned());
@@ -262,6 +269,19 @@ impl Pane {
             });
         }
         view
+    }
+
+    /// Opens a tab running `request`'s snippet on its hosts (SNIP-05).
+    pub fn open_run(
+        &mut self,
+        request: &SnippetRunRequest,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let run = cx.new(|cx| SnippetRun::new(request.clone(), window, cx));
+        // A run has no shell to exit or bell to ring; it only needs redrawing as it goes.
+        let subscription = cx.observe(&run, |_, _, cx| cx.notify());
+        self.add_tab(TabView::Run(run), subscription, None, window, cx);
     }
 
     /// Number of open tabs.
@@ -357,7 +377,9 @@ impl Pane {
             return;
         };
         let target = match self.tabs.active() {
-            Some(tab) if self.visible_hosts().is_none() => tab.view.entity_id(),
+            Some(tab) if self.visible_hosts().is_none() && tab.view.terminal(cx).is_some() => {
+                tab.view.entity_id()
+            }
             _ => {
                 notify::info("Open a terminal tab to run a snippet in it", cx);
                 return;
@@ -394,7 +416,7 @@ impl Pane {
                 .tabs
                 .position(|tab| tab.view.entity_id() == target)
                 .and_then(|index| self.tabs.get(index))
-                .map(|tab| tab.view.terminal(cx));
+                .and_then(|tab| tab.view.terminal(cx));
             let ran = terminal.is_some_and(|terminal| {
                 terminal.update(cx, |terminal, cx| terminal.run_script(script, cx))
             });
@@ -775,7 +797,7 @@ impl Render for Pane {
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used, clippy::expect_used)]
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
     use gpui::{TestAppContext, VisualTestContext};
     use ssherlock_terminal::{ShellConfig, ShellProgram};
@@ -1172,6 +1194,107 @@ mod tests {
         }
         let _ = std::fs::remove_file(&typed);
         assert_eq!(got, wanted);
+        drop(runtime);
+    }
+
+    /// Phase 6's exit check (SNIP-05, CONN-26): a snippet with two variables runs on five
+    /// hosts at once, and each shows its own output and exit status.
+    #[gpui::test]
+    fn a_snippet_with_two_variables_runs_on_five_hosts(cx: &mut TestAppContext) {
+        use ssherlock_core::snippets::Snippet;
+        use ssherlock_terminal::PtyExit;
+
+        use crate::forwarding::test_support::wait_until;
+        use crate::snippets::run::RunStatus;
+        use crate::snippets::test_support::command_server;
+
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        let names = ["lab-1", "lab-2", "lab-3", "lab-4", "lab-5"];
+        let ports: Vec<u16> = runtime.block_on(async {
+            let mut ports = Vec::new();
+            for name in names {
+                ports.push(command_server(name).await);
+            }
+            ports
+        });
+        let dir = std::env::temp_dir().join(format!(
+            "ssherlock-snippet-hosts-{}",
+            ssherlock_core::Id::<()>::generate()
+        ));
+        cx.update(|cx| {
+            cx.set_global(crate::runtime::TokioHandle::new(runtime.handle().clone()));
+            cx.set_global(crate::ssh::SshEnvironment::new(
+                dir.join("known_hosts"),
+                Vec::new(),
+                None,
+                Some("tester".into()),
+            ));
+        });
+        let now = ssherlock_core::Timestamp::UNIX_EPOCH;
+        let hosts: Vec<ssherlock_core::hosts::Host> = names
+            .iter()
+            .zip(&ports)
+            .map(|(name, port)| {
+                let mut host = ssherlock_core::hosts::Host::new("127.0.0.1".parse().unwrap(), now);
+                (*name).clone_into(&mut host.label);
+                host.settings.port = ssherlock_core::Port::new(*port);
+                host
+            })
+            .collect();
+        let (pane, model, cx) = pane_with_hosts(&hosts, cx);
+        model.update(cx, |m, cx| {
+            let greet = Snippet::new("Greet", "echo {{greeting}} from {{place:the lab}}", now);
+            m.save_snippet(greet, cx);
+        });
+        cx.run_until_parked();
+
+        // Every host selected, R, the snippet, then its two variables: one typed, one default.
+        cx.simulate_keystrokes("secondary-a r");
+        cx.simulate_input("greet");
+        cx.simulate_keystrokes("enter");
+        cx.simulate_input("hello");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        let run = pane.read_with(cx, |pane, _| match pane.tabs.active().map(|t| &t.view) {
+            Some(TabView::Run(run)) => run.clone(),
+            _ => panic!("a run tab opens"),
+        });
+        assert_eq!(pane.read_with(cx, Pane::title), "Greet");
+
+        // Each new server's host key is asked about, one at a time.
+        for _ in &names {
+            wait_until(cx, "a host key question", |cx| {
+                run.read_with(cx, SnippetRun::is_asking)
+            });
+            cx.simulate_keystrokes("enter");
+        }
+        wait_until(cx, "every host to finish", |cx| {
+            run.read_with(cx, |run, _| {
+                run.statuses().iter().all(RunStatus::is_finished)
+            })
+        });
+        run.read_with(cx, |run, _| {
+            assert_eq!(
+                run.statuses(),
+                vec![RunStatus::Exited(PtyExit::Code(0)); names.len()]
+            );
+            for (index, name) in names.iter().enumerate() {
+                assert_eq!(
+                    run.output(index),
+                    [format!("{name}: hello from the lab")],
+                    "{name}"
+                );
+            }
+        });
+
+        // Closing the tab is all it takes to be done with it.
+        cx.dispatch_action(CloseTab);
+        assert!(pane.read_with(cx, |p, _| p.tab_count() == 0));
+        let _ = std::fs::remove_dir_all(&dir);
         drop(runtime);
     }
 

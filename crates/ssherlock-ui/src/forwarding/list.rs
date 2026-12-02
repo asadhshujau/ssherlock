@@ -27,7 +27,7 @@ use crate::components::{Button, ButtonStyle};
 use crate::hosts::HostsModel;
 use crate::hosts::actions::{SelectFirst, SelectLast, SelectNext, SelectPrevious};
 use crate::notify;
-use crate::ssh::status::{self, Tone};
+use crate::ssh::status::{self, Tone, dot};
 use crate::ssh::{SessionPrompts, SessionPromptsEvent};
 use crate::theme::{ActiveTheme as _, Theme};
 
@@ -444,22 +444,6 @@ fn host_heading(host: &Host, tunnel: Option<(Tone, String)>, theme: &Theme) -> g
         .when_some(tunnel, |d, (tone, text)| {
             d.child(dot(Some(tone), theme)).child(text)
         })
-}
-
-/// A status dot: green, amber or red, or an empty ring when nothing runs.
-fn dot(tone: Option<Tone>, theme: &Theme) -> gpui::Div {
-    let base = div()
-        .flex_none()
-        .size(theme.metrics.status_dot)
-        .rounded_full();
-    match tone {
-        Some(Tone::Good) => base.bg(theme.colors.success),
-        Some(Tone::Busy) => base.bg(theme.colors.warning),
-        Some(Tone::Bad) => base.bg(theme.colors.danger),
-        None => base
-            .border(theme.metrics.border_width)
-            .border_color(theme.colors.text_disabled),
-    }
 }
 
 /// What a rule is doing, over its traffic or last error.
