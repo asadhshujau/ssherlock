@@ -40,6 +40,11 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
         name: "forwarding",
         sql: include_str!("../migrations/0004_forwarding.sql"),
     },
+    Migration {
+        version: 5,
+        name: "snippets",
+        sql: include_str!("../migrations/0005_snippets.sql"),
+    },
 ];
 
 /// The newest schema version this build knows.
@@ -163,6 +168,9 @@ mod tests {
                 "identities",
                 "keys",
                 "schema_migrations",
+                "snippet_packages",
+                "snippet_tags",
+                "snippets",
                 "trash",
                 "vault"
             ]

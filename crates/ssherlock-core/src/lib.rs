@@ -19,6 +19,7 @@ pub mod keychain;
 pub mod port;
 pub mod quick_connect;
 pub mod secret;
+pub mod snippets;
 pub mod time;
 pub mod trash;
 
