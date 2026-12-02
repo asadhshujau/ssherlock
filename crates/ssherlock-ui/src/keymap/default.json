@@ -262,14 +262,16 @@
     "context": "Terminal",
     "os": ["macos"],
     "bindings": {
-      "cmd-alt-r": "terminal::ResetTerminal"
+      "cmd-alt-r": "terminal::ResetTerminal",
+      "cmd-shift-s": "snippets::SaveSelectionAsSnippet"
     }
   },
   {
     "context": "Terminal",
     "os": ["linux", "windows"],
     "bindings": {
-      "ctrl-shift-delete": "terminal::ResetTerminal"
+      "ctrl-shift-delete": "terminal::ResetTerminal",
+      "ctrl-shift-alt-s": "snippets::SaveSelectionAsSnippet"
     }
   },
   {

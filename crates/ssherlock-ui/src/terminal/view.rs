@@ -36,6 +36,7 @@ use crate::components::{
 };
 use crate::platform;
 use crate::runtime::TokioHandle;
+use crate::snippets::actions::SaveSelectionAsSnippet;
 use crate::theme::{ActiveTheme as _, Theme, from_rgb};
 
 /// Something a [`TerminalView`] tells whoever shows it.
@@ -216,6 +217,12 @@ impl TerminalView {
     /// How the program exited, once it has.
     pub fn exit(&self) -> Option<&PtyExit> {
         self.exit.as_ref()
+    }
+
+    /// Where the grid was last painted; for tests that point at cells.
+    #[cfg(test)]
+    pub(crate) fn grid_bounds(&self) -> Option<Bounds<Pixels>> {
+        self.grid_bounds
     }
 
     /// Starts `shell` off the foreground thread (spawning a process can take a while), then
@@ -549,6 +556,21 @@ impl TerminalView {
         cx.notify();
     }
 
+    /// The selected text, once the terminal has read it; `None` if nothing is running. The
+    /// future gives `None` when nothing is selected.
+    pub fn selected_text(
+        &self,
+    ) -> Option<std::pin::Pin<Box<dyn Future<Output = Option<String>> + Send>>> {
+        let (handle, _) = self.handle()?;
+        match handle.selection_text() {
+            Ok(request) => Some(Box::pin(request)),
+            Err(error) => {
+                tracing::warn!(%error, "could not read the selection");
+                None
+            }
+        }
+    }
+
     /// Types `script` into the program and presses Enter, to run a snippet (SNIP-04). Unlike a
     /// paste it doesn't ask first: choosing the snippet was the decision to run it. Returns
     /// `false` if no program is running to take it.
@@ -576,6 +598,7 @@ impl TerminalView {
         let items = vec![
             MenuItem::new("Copy", Copy).enabled(has_selection),
             MenuItem::new("Paste", Paste),
+            MenuItem::new("Save as Snippet\u{2026}", SaveSelectionAsSnippet).enabled(has_selection),
             MenuItem::new("Find", Find),
             MenuItem::new("Clear Scrollback", ClearScrollback),
             MenuItem::new("Reset Terminal", ResetTerminal),
