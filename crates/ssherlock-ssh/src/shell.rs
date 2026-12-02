@@ -188,7 +188,7 @@ fn pixels(size: TerminalSize) -> (u32, u32) {
     )
 }
 
-fn signal(sig: &Sig) -> String {
+pub(crate) fn signal(sig: &Sig) -> String {
     match sig {
         Sig::Custom(name) => name.clone(),
         other => format!("{other:?}"),
