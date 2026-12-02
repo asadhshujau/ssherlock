@@ -9,7 +9,7 @@ use ssherlock_core::keychain::{Identity, Key, KeyProtection};
 use ssherlock_core::{Id, Sealed};
 
 use crate::StoreError;
-use crate::rows::{RowReader, Rows};
+use crate::rows::{RowReader, Rows, clear_setting};
 
 const KEY_COLUMNS: &str = "id, label, kind, public_key, fingerprint, private_key, protection, \
                            passphrase, created_at, updated_at";
@@ -83,20 +83,6 @@ fn protection_columns(protection: &KeyProtection) -> (&'static str, Option<&[u8]
         KeyProtection::AskPassphrase => ("ask", None),
         KeyProtection::SavedPassphrase(sealed) => ("saved", Some(sealed.as_bytes())),
     }
-}
-
-/// Removes `field` from the JSON settings of every host and group where it equals `id`.
-fn clear_setting(conn: &Connection, field: &str, id: &str) -> Result<(), StoreError> {
-    for table in ["hosts", "groups"] {
-        conn.execute(
-            &format!(
-                "UPDATE {table} SET settings = json_remove(settings, '$.{field}')
-                 WHERE json_extract(settings, '$.{field}') = ?1"
-            ),
-            [id],
-        )?;
-    }
-    Ok(())
 }
 
 impl Rows for Key {

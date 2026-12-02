@@ -99,6 +99,21 @@ impl RowReader<'_> {
     }
 }
 
+/// Removes `field` from the JSON settings of every host and group where it equals `id`: what
+/// deleting a key, identity or snippet does to whatever named it.
+pub(crate) fn clear_setting(conn: &Connection, field: &str, id: &str) -> Result<(), StoreError> {
+    for table in ["hosts", "groups"] {
+        conn.execute(
+            &format!(
+                "UPDATE {table} SET settings = json_remove(settings, '$.{field}')
+                 WHERE json_extract(settings, '$.{field}') = ?1"
+            ),
+            [id],
+        )?;
+    }
+    Ok(())
+}
+
 /// `value` as JSON text for a column.
 pub(crate) fn to_json(what: &'static str, value: &impl Serialize) -> Result<String, StoreError> {
     serde_json::to_string(value).map_err(|source| StoreError::Encode { what, source })

@@ -1,15 +1,21 @@
 //! Test helpers for the snippets views: in-process SSH servers that run pretend commands.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use russh::ChannelId;
+use std::sync::{Arc, Mutex};
+
 use russh::server::{Auth, ChannelOpenHandle, Handler, Msg, Session};
+use russh::{ChannelId, Pty};
+
+/// What's been typed into a [`command_server`]'s shells.
+pub type Typed = Arc<Mutex<String>>;
 
 /// An SSH server in this process that lets anyone in and runs two commands: `echo TEXT`
 /// prints `NAME: TEXT` (NAME being the server's), and `fail N` prints `failed` on stderr and
-/// exits `N`.
+/// exits `N`. Its shell prints a prompt and records what's typed.
 struct Commands {
     name: String,
     channels: Vec<russh::Channel<Msg>>,
+    typed: Typed,
 }
 
 impl Commands {
@@ -66,10 +72,57 @@ impl Handler for Commands {
     ) -> impl Future<Output = Result<(), Self::Error>> + Send {
         std::future::ready(self.exec(channel, data, session))
     }
+
+    #[allow(clippy::too_many_arguments, reason = "russh's callback signature")]
+    fn pty_request(
+        &mut self,
+        channel: ChannelId,
+        _: &str,
+        _: u32,
+        _: u32,
+        _: u32,
+        _: u32,
+        _: &[(Pty, u32)],
+        session: &mut Session,
+    ) -> impl Future<Output = Result<(), Self::Error>> + Send {
+        std::future::ready(session.channel_success(channel))
+    }
+
+    fn shell_request(
+        &mut self,
+        channel: ChannelId,
+        session: &mut Session,
+    ) -> impl Future<Output = Result<(), Self::Error>> + Send {
+        let prompt = format!("{}$ ", self.name).into_bytes();
+        std::future::ready(
+            session
+                .channel_success(channel)
+                .and_then(|()| session.data(channel, prompt)),
+        )
+    }
+
+    fn data(
+        &mut self,
+        _: ChannelId,
+        data: &[u8],
+        _: &mut Session,
+    ) -> impl Future<Output = Result<(), Self::Error>> + Send {
+        self.typed
+            .lock()
+            .unwrap()
+            .push_str(&String::from_utf8_lossy(data));
+        std::future::ready(Ok(()))
+    }
 }
 
 /// Starts a server called `name` on a free localhost port; returns the port.
 pub async fn command_server(name: &str) -> u16 {
+    shell_server(name).await.0
+}
+
+/// Starts a server called `name` on a free localhost port; returns the port and what gets
+/// typed into its shells.
+pub async fn shell_server(name: &str) -> (u16, Typed) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     // A generated test key (see that folder's README), never used against a real server.
@@ -86,16 +139,19 @@ pub async fn command_server(name: &str) -> u16 {
         ..russh::server::Config::default()
     });
     let name = name.to_owned();
+    let typed = Typed::default();
+    let shared = Arc::clone(&typed);
     tokio::spawn(async move {
         while let Ok((stream, _)) = listener.accept().await {
             let handler = Commands {
                 name: name.clone(),
                 channels: Vec::new(),
+                typed: Arc::clone(&shared),
             };
             if let Ok(running) = russh::server::run_stream(config.clone(), stream, handler).await {
                 tokio::spawn(running);
             }
         }
     });
-    port
+    (port, typed)
 }

@@ -15,6 +15,7 @@ use crate::id::Id;
 use crate::keychain::{Identity, Key};
 use crate::port::Port;
 use crate::secret::Sealed;
+use crate::snippets::Snippet;
 
 /// Where a resolved setting came from, so an editor can say "inherited from Production".
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -61,6 +62,8 @@ pub struct EffectiveSettings {
     pub key: Resolved<Option<Id<Key>>>,
     /// The saved password, from a layer or its identity; default none (ask).
     pub password: Resolved<Option<Sealed>>,
+    /// The snippet run when a shell starts; default none.
+    pub startup_snippet: Resolved<Option<Id<Snippet>>>,
 }
 
 impl EffectiveSettings {
@@ -94,7 +97,8 @@ impl EffectiveSettings {
             compression: pick(layers.clone(), |s| s.compression, Compression::Off),
             identity: pick(layers.clone(), |s| s.identity.map(Some), None),
             key: pick(layers.clone(), |s| s.key.map(Some), None),
-            password: pick(layers, |s| s.password.clone().map(Some), None),
+            password: pick(layers.clone(), |s| s.password.clone().map(Some), None),
+            startup_snippet: pick(layers, |s| s.startup_snippet.map(Some), None),
         }
     }
 
@@ -201,12 +205,14 @@ mod tests {
     #[test]
     fn nearest_setting_wins_field_by_field() {
         let now = Timestamp::UNIX_EPOCH;
+        let startup = Id::generate();
         let mut prod = Group::new("prod", None, now);
         prod.settings = HostSettings {
             port: port(2200),
             username: Some("ops".into()),
             colour: Some(Colour::Red),
             compression: Some(Compression::On),
+            startup_snippet: Some(startup),
             ..HostSettings::default()
         };
         let mut db = Group::new("db", Some(prod.id), now);
@@ -263,6 +269,13 @@ mod tests {
             }
         );
         assert_eq!(s.algorithms().cipher, ["aes256-gcm@openssh.com"]);
+        assert_eq!(
+            s.startup_snippet,
+            Resolved {
+                value: Some(startup),
+                source: Source::Group(prod.id)
+            }
+        );
         assert_eq!(effective.title, "db1.example.com");
     }
 
@@ -309,6 +322,7 @@ mod tests {
         assert_eq!(s.username.value, None);
         assert_eq!(s.colour.value, None);
         assert_eq!(s.compression.value, Compression::Off);
+        assert_eq!(s.startup_snippet.value, None);
         assert!(s.algorithms().is_empty());
         assert_eq!(s.port.source, Source::Default);
     }

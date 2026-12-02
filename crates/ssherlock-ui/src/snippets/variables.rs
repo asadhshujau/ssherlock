@@ -31,6 +31,8 @@ pub struct VariablesForm {
     action: SharedString,
     script: String,
     template: Template,
+    /// The dialog's title; `Run <snippet>` unless [`titled`](Self::titled).
+    heading: Option<SharedString>,
     /// One field per variable, in the template's order.
     inputs: Vec<Entity<TextInput>>,
     focus_handle: FocusHandle,
@@ -39,8 +41,11 @@ pub struct VariablesForm {
 impl EventEmitter<VariablesEvent> for VariablesForm {}
 
 impl Focusable for VariablesForm {
-    fn focus_handle(&self, _: &App) -> FocusHandle {
-        self.focus_handle.clone()
+    /// The first field, where typing starts.
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.inputs
+            .first()
+            .map_or_else(|| self.focus_handle.clone(), |input| input.focus_handle(cx))
     }
 }
 
@@ -75,12 +80,20 @@ impl VariablesForm {
         }
         Self {
             title: snippet.title().to_owned().into(),
+            heading: None,
             action: action.into(),
             script: snippet.script.clone(),
             template,
             inputs,
             focus_handle: cx.focus_handle(),
         }
+    }
+
+    /// Titles the dialog `heading` instead of `Run <snippet>`.
+    #[must_use]
+    pub fn titled(mut self, heading: impl Into<SharedString>) -> Self {
+        self.heading = Some(heading.into());
+        self
     }
 
     /// The values typed so far, in the template's order.
@@ -153,7 +166,9 @@ impl Render for VariablesForm {
             .child(FormSection::new("Script").child(script));
         sheet(
             &theme,
-            format!("Run {}", self.title),
+            self.heading
+                .clone()
+                .unwrap_or_else(|| format!("Run {}", self.title).into()),
             self.action.clone(),
             div().child(form).into_any_element(),
             cx.listener(|form, _, window, cx| form.cancel(&CancelRun, window, cx)),

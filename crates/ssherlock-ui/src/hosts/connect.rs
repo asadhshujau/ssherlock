@@ -4,6 +4,7 @@
 
 use ssherlock_core::hosts::{Colour, Group, GroupTree, Host, resolve};
 use ssherlock_core::keychain::Identity;
+use ssherlock_core::snippets::Snippet;
 use ssherlock_core::{ConnectTarget, Id, Port};
 
 use crate::ssh::{ConnectOptions, SavedCredentials};
@@ -19,6 +20,8 @@ pub struct ConnectRequest {
     pub options: ConnectOptions,
     /// The colour its tab is marked with (TERM-05).
     pub colour: Option<Colour>,
+    /// The snippet typed into its shell once it's ready (CONN-16, SNIP-06).
+    pub startup_snippet: Option<Id<Snippet>>,
 }
 
 impl ConnectRequest {
@@ -43,6 +46,7 @@ impl ConnectRequest {
                 port: Some(settings.port.value),
             },
             colour: settings.colour.value,
+            startup_snippet: settings.startup_snippet.value,
         }
     }
 }
@@ -76,6 +80,8 @@ mod tests {
         group.settings.colour = Some(Colour::Red);
         group.settings.compression = Some(Compression::On);
         group.settings.algorithms.cipher = vec!["aes256-gcm@openssh.com".into()];
+        let startup = Id::generate();
+        group.settings.startup_snippet = Some(startup);
         let mut host = Host::new("db.example.com".parse().unwrap(), now);
         host.group = Some(group.id);
         host.settings.port = Port::new(2222);
@@ -83,6 +89,7 @@ mod tests {
         let request = ConnectRequest::new(&host, &[group], &[]);
         assert_eq!(request.target.to_string(), "ops@db.example.com:2222");
         assert_eq!(request.colour, Some(Colour::Red));
+        assert_eq!(request.startup_snippet, Some(startup));
         assert_eq!(request.options.compression, Compression::On);
         assert_eq!(
             request.options.algorithms.cipher,
