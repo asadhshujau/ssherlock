@@ -81,6 +81,22 @@ fn format_wait(wait: Duration) -> String {
     }
 }
 
+/// A status dot: green, amber or red, or an empty ring when nothing runs.
+pub fn dot(tone: Option<Tone>, theme: &Theme) -> gpui::Div {
+    let base = div()
+        .flex_none()
+        .size(theme.metrics.status_dot)
+        .rounded_full();
+    match tone {
+        Some(Tone::Good) => base.bg(theme.colors.success),
+        Some(Tone::Busy) => base.bg(theme.colors.warning),
+        Some(Tone::Bad) => base.bg(theme.colors.danger),
+        None => base
+            .border(theme.metrics.border_width)
+            .border_color(theme.colors.text_disabled),
+    }
+}
+
 /// The bar: `● alice@example.com · 23 ms`.
 pub fn bar(tone: Tone, text: String, label: SharedString, theme: &Theme) -> impl IntoElement {
     let dot = match tone {

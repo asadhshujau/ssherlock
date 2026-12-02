@@ -24,8 +24,8 @@ use super::actions::{
     ChangeSort, ClearSearch, ClearSelection, CollapseGroup, ConnectSelected, DeleteForever,
     DuplicateSelected, EditSelected, EmptyTrash, ExpandGroup, ExtendNext, ExtendPrevious,
     ExtendToFirst, ExtendToLast, FocusList, FocusSearch, MoveToGroup, NewGroup, NewHost, Restore,
-    SelectAll, SelectFirst, SelectLast, SelectNext, SelectPrevious, ToggleFavourite, ToggleLayout,
-    ToggleSelected, TrashGroup, TrashSelected,
+    RunSnippetOnHosts, SelectAll, SelectFirst, SelectLast, SelectNext, SelectPrevious,
+    ToggleFavourite, ToggleLayout, ToggleSelected, TrashGroup, TrashSelected,
 };
 use super::connect::{ConnectRequest, target_text};
 use super::detail::{CaseFile, TrustedKey, TrustedKeys, case_file};
@@ -40,8 +40,9 @@ use crate::components::{
 };
 use crate::forwarding::{ForwardsModel, PortAuthority, PortAuthorityEvent};
 use crate::keychain::{IdentityList, KeyList, KeyListEvent};
+use crate::notify;
 use crate::runtime::TokioHandle;
-use crate::snippets::SnippetList;
+use crate::snippets::{SnippetLauncher, SnippetLauncherEvent, SnippetList, SnippetRunRequest};
 use crate::ssh::SshEnvironment;
 use crate::terminal::mono_family;
 use crate::theme::{ActiveTheme as _, Theme};
@@ -50,7 +51,7 @@ use crate::theme::{ActiveTheme as _, Theme};
 const RECENT_STRIP: usize = 5;
 
 /// What the hosts page asks its owner to do.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub enum HostListEvent {
     /// Open a tab connected to each of these, in order.
     Connect(Vec<ConnectRequest>),
@@ -61,6 +62,8 @@ pub enum HostListEvent {
         /// The key to add.
         key: ssherlock_core::Id<ssherlock_core::keychain::Key>,
     },
+    /// Run a snippet on these hosts at once (SNIP-05).
+    RunSnippet(SnippetRunRequest),
 }
 
 /// The hosts page.
@@ -79,6 +82,8 @@ pub struct HostList {
     /// A picker open over the page (sort order, or a group to move hosts to).
     picker: Option<(Entity<Picker>, Subscription)>,
     editor: Option<(Entity<HostEditor>, Subscription)>,
+    /// Choosing a snippet to run on these hosts.
+    launcher: Option<(Entity<SnippetLauncher>, Vec<Id<Host>>, Subscription)>,
     /// The keys page, shown in place of the hosts when "Keys" is chosen.
     keys: Entity<KeyList>,
     /// The identities page, shown when "Identities" is chosen.
@@ -106,6 +111,9 @@ impl Focusable for HostList {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
         if let Some((editor, _)) = &self.editor {
             return editor.focus_handle(cx);
+        }
+        if let Some((launcher, _, _)) = &self.launcher {
+            return launcher.focus_handle(cx);
         }
         match &self.picker {
             Some((picker, _)) => picker.focus_handle(cx),
@@ -196,6 +204,7 @@ impl HostList {
             trash_cursor: 0,
             picker: None,
             editor: None,
+            launcher: None,
             keys,
             identities,
             snippets,
@@ -569,6 +578,91 @@ impl HostList {
         self.connect(&targets, cx);
     }
 
+    fn run_snippet_on_selected(
+        &mut self,
+        _: &RunSnippetOnHosts,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let targets = self.targets();
+        self.open_launcher(targets, window, cx);
+    }
+
+    fn run_snippet_on_section(
+        &mut self,
+        _: &RunSnippetOnHosts,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let shown = self.visible_ids();
+        self.open_launcher(shown, window, cx);
+    }
+
+    /// Opens the snippet list; the snippet chosen runs on `hosts`.
+    fn open_launcher(&mut self, hosts: Vec<Id<Host>>, window: &mut Window, cx: &mut Context<Self>) {
+        if hosts.is_empty() {
+            notify::info("Select the hosts to run a snippet on", cx);
+            return;
+        }
+        if self.model.read(cx).snippets().is_empty() {
+            notify::info(
+                "There are no snippets yet; add them on the Snippets page",
+                cx,
+            );
+            return;
+        }
+        let (placeholder, action) = match hosts.len() {
+            1 => {
+                let model = self.model.read(cx);
+                let title = hosts
+                    .first()
+                    .and_then(|id| model.host(*id))
+                    .map(|h| h.title().into_owned())
+                    .unwrap_or_default();
+                (format!("Run a snippet on {title}"), "Run".to_owned())
+            }
+            n => (
+                format!("Run a snippet on {n} hosts"),
+                format!("Run on {n} hosts"),
+            ),
+        };
+        let model = self.model.clone();
+        let launcher = cx.new(|cx| SnippetLauncher::new(model, placeholder, action, window, cx));
+        let subscription = cx.subscribe_in(&launcher, window, Self::launcher_event);
+        launcher.focus_handle(cx).focus(window);
+        self.launcher = Some((launcher, hosts, subscription));
+        cx.notify();
+    }
+
+    fn launcher_event(
+        &mut self,
+        _: &Entity<SnippetLauncher>,
+        event: &SnippetLauncherEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((_, hosts, _)) = self.launcher.take() else {
+            return;
+        };
+        if let SnippetLauncherEvent::Run { title, script, .. } = event {
+            let model = self.model.read(cx);
+            let requests: Vec<ConnectRequest> = hosts
+                .iter()
+                .filter_map(|&id| model.host(id))
+                .map(|host| ConnectRequest::new(host, model.groups(), model.identities()))
+                .collect();
+            if !requests.is_empty() {
+                cx.emit(HostListEvent::RunSnippet(SnippetRunRequest {
+                    title: title.clone(),
+                    script: script.clone(),
+                    hosts: requests,
+                }));
+            }
+        }
+        self.list_focus.focus(window);
+        cx.notify();
+    }
+
     /// Asks the owner to connect to `ids`, resolved against their groups.
     fn connect(&mut self, ids: &[Id<Host>], cx: &mut Context<Self>) {
         let model = self.model.read(cx);
@@ -909,6 +1003,9 @@ impl Render for HostList {
             .when_some(self.editor.as_ref(), |d, (editor, _)| {
                 d.child(editor.clone())
             })
+            .when_some(self.launcher.as_ref(), |d, (launcher, _, _)| {
+                d.child(launcher.clone())
+            })
             .children(self.keys.read(cx).overlay())
             .children(self.identities.read(cx).overlay())
             .children(self.snippets.read(cx).overlay())
@@ -1053,6 +1150,7 @@ impl HostList {
             .on_action(cx.listener(Self::trash_group))
             .on_action(cx.listener(Self::focus_list))
             .on_action(cx.listener(Self::focus_search))
+            .on_action(cx.listener(Self::run_snippet_on_section))
             .flex()
             .flex_col()
             .flex_none()
@@ -1071,48 +1169,56 @@ impl HostList {
 
         // The toolbar.
         let is_trash = self.section == Section::Trash;
-        let toolbar = div()
-            .flex()
-            .items_center()
-            .gap(theme.spacing.md)
-            .child(
-                div()
-                    .key_context("HostSearch")
-                    .on_action(cx.listener(Self::focus_list))
-                    .on_action(cx.listener(Self::clear_search))
-                    .flex_1()
-                    .min_w_0()
-                    .child(self.search.clone()),
-            )
-            .child(
-                Button::new("new-host", "New host")
-                    .style(ButtonStyle::Primary)
-                    .on_click(
-                        cx.listener(|list, _, window, cx| list.new_host(&NewHost, window, cx)),
-                    ),
-            )
-            .child(
-                Button::new("new-group", "New group").on_click(
-                    cx.listener(|list, _, window, cx| list.new_group(&NewGroup, window, cx)),
-                ),
-            )
-            .child(
-                Button::new("sort", format!("Sort: {}", self.sort.label())).on_click(
-                    cx.listener(|list, _, window, cx| list.change_sort(&ChangeSort, window, cx)),
-                ),
-            )
-            .child(
-                Button::new(
-                    "layout",
-                    match self.layout {
-                        Layout::List => "Grid view",
-                        Layout::Grid => "List view",
-                    },
+        let toolbar =
+            div()
+                .flex()
+                .items_center()
+                .gap(theme.spacing.md)
+                .child(
+                    div()
+                        .key_context("HostSearch")
+                        .on_action(cx.listener(Self::focus_list))
+                        .on_action(cx.listener(Self::clear_search))
+                        .flex_1()
+                        .min_w_0()
+                        .child(self.search.clone()),
                 )
-                .on_click(cx.listener(|list, _, window, cx| {
-                    list.toggle_layout(&ToggleLayout, window, cx);
-                })),
-            );
+                .child(
+                    Button::new("new-host", "New host")
+                        .style(ButtonStyle::Primary)
+                        .on_click(
+                            cx.listener(|list, _, window, cx| list.new_host(&NewHost, window, cx)),
+                        ),
+                )
+                .child(Button::new("new-group", "New group").on_click(
+                    cx.listener(|list, _, window, cx| list.new_group(&NewGroup, window, cx)),
+                ))
+                .when(!is_trash, |d| {
+                    d.child(Button::new("run-snippet", "Run snippet\u{2026}").on_click(
+                        cx.listener(|list, _, window, cx| {
+                            list.run_snippet_on_selected(&RunSnippetOnHosts, window, cx);
+                        }),
+                    ))
+                })
+                .child(
+                    Button::new("sort", format!("Sort: {}", self.sort.label())).on_click(
+                        cx.listener(|list, _, window, cx| {
+                            list.change_sort(&ChangeSort, window, cx);
+                        }),
+                    ),
+                )
+                .child(
+                    Button::new(
+                        "layout",
+                        match self.layout {
+                            Layout::List => "Grid view",
+                            Layout::Grid => "List view",
+                        },
+                    )
+                    .on_click(cx.listener(|list, _, window, cx| {
+                        list.toggle_layout(&ToggleLayout, window, cx);
+                    })),
+                );
 
         // The heading over the list.
         let title = match &self.section {
@@ -1324,6 +1430,7 @@ impl HostList {
             .on_action(cx.listener(Self::select_all))
             .on_action(cx.listener(Self::clear_selection))
             .on_action(cx.listener(Self::connect_selected))
+            .on_action(cx.listener(Self::run_snippet_on_selected))
             .on_action(cx.listener(Self::toggle_favourite))
             .on_action(cx.listener(Self::trash_selected))
             .on_action(cx.listener(Self::change_sort))
