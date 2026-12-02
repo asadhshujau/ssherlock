@@ -13,6 +13,8 @@ pub enum Section {
     Hosts(Scope),
     /// Hosts with a tag.
     Tag(Tag),
+    /// Saved snippets and their packages.
+    Snippets,
     /// Port-forwarding rules, to start and stop (Port forwarding).
     Forwarding,
     /// Saved keys (the keychain).
@@ -133,6 +135,8 @@ pub fn items(
         }));
     }
 
+    items.push(NavItem::Heading("Snippets"));
+    items.push(entry(Section::Snippets, "Snippets", counts.snippets));
     items.push(NavItem::Heading("Port forwarding"));
     items.push(entry(Section::Forwarding, "Rules", counts.forward_rules));
     items.push(NavItem::Heading("Keychain"));
@@ -146,6 +150,8 @@ pub fn items(
 /// How many of the things outside the host list there are, for the navigation counts.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Counts {
+    /// Snippets.
+    pub snippets: usize,
     /// Port-forwarding rules.
     pub forward_rules: usize,
     /// Saved keys.
@@ -206,6 +212,7 @@ mod tests {
         let groups = vec![prod.clone(), db];
 
         let counts = Counts {
+            snippets: 5,
             forward_rules: 4,
             keys: 3,
             identities: 1,
@@ -222,6 +229,8 @@ mod tests {
                 "> prod 2",
                 "[Tags]",
                 "#pg 1",
+                "[Snippets]",
+                "Snippets 5",
                 "[Port forwarding]",
                 "Rules 4",
                 "[Keychain]",
@@ -239,7 +248,7 @@ mod tests {
             labels(&open)[4..6],
             ["v prod 2".to_owned(), "  db 1".to_owned()]
         );
-        assert_eq!(open.iter().filter(|i| i.section().is_none()).count(), 5);
+        assert_eq!(open.iter().filter(|i| i.section().is_none()).count(), 6);
     }
 
     #[test]
@@ -251,6 +260,8 @@ mod tests {
                 "All hosts 0",
                 "Favourites 0",
                 "Recent 0",
+                "[Snippets]",
+                "Snippets 0",
                 "[Port forwarding]",
                 "Rules 0",
                 "[Keychain]",
