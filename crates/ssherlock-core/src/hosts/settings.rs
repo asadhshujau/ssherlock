@@ -9,6 +9,7 @@ use crate::id::Id;
 use crate::keychain::{Identity, Key};
 use crate::port::Port;
 use crate::secret::Sealed;
+use crate::snippets::Snippet;
 
 /// Settings shared by hosts and groups. Each field left unset (`None`, or an empty algorithm
 /// list) is inherited from the nearest group that sets it, else SSHerlock's default.
@@ -37,6 +38,8 @@ pub struct HostSettings {
     pub key: Option<Id<Key>>,
     /// The saved password, sealed by the vault (KEY-02). Default: ask when needed.
     pub password: Option<Sealed>,
+    /// A snippet typed into every new shell once it's ready (CONN-16, SNIP-06). Default: none.
+    pub startup_snippet: Option<Id<Snippet>>,
 }
 
 /// Why [`HostSettings`] can't be saved.

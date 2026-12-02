@@ -21,6 +21,7 @@ use ssherlock_core::hosts::{
     HostSettings, Resolved, SettingsError, Source, Tag,
 };
 use ssherlock_core::keychain::{Identity, Key};
+use ssherlock_core::snippets::Snippet;
 use ssherlock_core::{Address, AlgorithmPreferences, Compression, Id, Sealed, Timestamp};
 use ssherlock_ssh::SshError;
 
@@ -150,6 +151,9 @@ pub struct HostEditor {
     identity_focus: FocusHandle,
     key_focus: FocusHandle,
     forget_focus: FocusHandle,
+    /// The snippet typed into each new shell, if the host or group picks one itself.
+    startup_snippet: Option<Id<Snippet>>,
+    startup_focus: FocusHandle,
     is_favourite: Change<bool>,
     errors: HashMap<Field, SharedString>,
     group_focus: FocusHandle,
@@ -273,6 +277,8 @@ impl HostEditor {
             identity_focus: cx.focus_handle().tab_stop(true),
             key_focus: cx.focus_handle().tab_stop(true),
             forget_focus: cx.focus_handle().tab_stop(true),
+            startup_snippet: settings.startup_snippet,
+            startup_focus: cx.focus_handle().tab_stop(true),
             mode,
             inputs,
             group,
@@ -660,7 +666,61 @@ impl HostEditor {
             identity: self.credentials.identity,
             key: self.credentials.key,
             password: self.read_password(cx),
+            startup_snippet: self.startup_snippet,
         }
+    }
+
+    /// The startup snippet button's label: the choice, or "Inherit".
+    fn startup_label(&self, cx: &App) -> String {
+        self.startup_snippet.map_or_else(
+            || "Inherit".to_owned(),
+            |id| {
+                self.model
+                    .read(cx)
+                    .snippet(id)
+                    .map_or_else(|| "A deleted snippet".to_owned(), |s| s.title().to_owned())
+            },
+        )
+    }
+
+    fn open_startup_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let model = self.model.read(cx);
+        let choices: Vec<(Option<Id<Snippet>>, String, String)> = std::iter::once((
+            None,
+            "Inherit".to_owned(),
+            "Use the group's, if it has one".to_owned(),
+        ))
+        .chain(
+            crate::snippets::item::sorted(model.snippets())
+                .into_iter()
+                .map(|s| {
+                    let preview = crate::snippets::item::script_preview(&s.script);
+                    (Some(s.id), s.title().to_owned(), preview)
+                }),
+        )
+        .collect();
+        let items = choices
+            .iter()
+            .map(|(_, label, detail)| PickerItem::new(label.clone()).detail(detail.clone()))
+            .collect();
+        let selected = choices
+            .iter()
+            .position(|(id, ..)| *id == self.startup_snippet)
+            .unwrap_or(0);
+        let picker =
+            cx.new(|cx| Picker::new("Startup snippet", items, window, cx).with_selected(selected));
+        let subscription = cx.subscribe_in(&picker, window, move |editor, _, event, window, cx| {
+            if let PickerEvent::Picked(index) = event
+                && let Some((picked, ..)) = choices.get(*index)
+            {
+                editor.startup_snippet = *picked;
+            }
+            editor.picker = None;
+            editor.startup_focus.focus(window);
+            cx.notify();
+        });
+        self.picker = Some((picker, subscription));
+        cx.notify();
     }
 
     /// The password to save: a typed one sealed by the vault, none if the saved one is to be
@@ -1359,10 +1419,38 @@ impl Render for HostEditor {
                     })),
                 ))
             });
+            let startup_hint = if self.startup_snippet.is_some() {
+                "Typed into each new shell once it's ready, reconnects included".to_owned()
+            } else {
+                inherited
+                    .as_ref()
+                    .and_then(|inherited| {
+                        let id = inherited.startup_snippet.value?;
+                        let title = model.snippet(id)?.title().to_owned();
+                        Some(format!(
+                            "Inherits {title}{}",
+                            source_text(inherited.startup_snippet.source)
+                        ))
+                    })
+                    .unwrap_or_else(|| "None".to_owned())
+            };
+            let startup = FormSection::new("When a shell starts").child(
+                FormField::new(
+                    "Startup snippet",
+                    Button::new("startup-snippet", self.startup_label(cx))
+                        .dropdown()
+                        .focus_handle(&self.startup_focus)
+                        .on_click(cx.listener(|editor, _, window, cx| {
+                            editor.open_startup_picker(window, cx);
+                        })),
+                )
+                .hint(startup_hint),
+            );
             Form::new()
                 .child(main)
                 .child(connection)
                 .child(credentials)
+                .child(startup)
                 .when(!is_group, |form| form.child(self.rules_section(cx)))
                 .child(algorithms)
                 .when(!is_group, |form| {

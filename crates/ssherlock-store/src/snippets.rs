@@ -11,7 +11,7 @@ use ssherlock_core::hosts::Tag;
 use ssherlock_core::snippets::{Snippet, SnippetPackage};
 
 use crate::StoreError;
-use crate::rows::{RowReader, Rows};
+use crate::rows::{RowReader, Rows, clear_setting};
 
 const SNIPPET_COLUMNS: &str = "id, label, script, description, package_id, created_at, updated_at";
 const PACKAGE_COLUMNS: &str = "id, name, created_at, updated_at";
@@ -141,10 +141,12 @@ impl Rows for Snippet {
         Ok(())
     }
 
+    /// Deletes the snippet, and stops every host and group from running it on connect.
     fn delete(conn: &Connection, id: Id<Self>) -> Result<(), StoreError> {
+        let id = id.to_string();
         conn.prepare_cached("DELETE FROM snippets WHERE id = ?1")?
-            .execute([id.to_string()])?;
-        Ok(())
+            .execute([&id])?;
+        clear_setting(conn, "startup_snippet", &id)
     }
 }
 
@@ -285,6 +287,36 @@ mod tests {
             })
             .unwrap();
         assert_eq!(orphaned_tags, 0);
+    }
+
+    #[test]
+    fn deleting_a_snippet_clears_it_as_a_startup_snippet() {
+        use ssherlock_core::hosts::{Group, Host};
+
+        let store = Store::open_in_memory().unwrap();
+        let tmux = Snippet::new("tmux", "tmux attach", at(1));
+        let other = Snippet::new("cd", "cd /srv", at(1));
+        store.upsert_all(&[tmux.clone(), other.clone()]).unwrap();
+        let mut group = Group::new("prod", None, at(1));
+        group.settings.startup_snippet = Some(tmux.id);
+        store.upsert(&group).unwrap();
+        let mut host = Host::new("example.com".parse().unwrap(), at(1));
+        host.settings.startup_snippet = Some(tmux.id);
+        host.settings.username = Some("root".into());
+        let mut bystander = Host::new("other.example.com".parse().unwrap(), at(1));
+        bystander.settings.startup_snippet = Some(other.id);
+        store
+            .upsert_all(&[host.clone(), bystander.clone()])
+            .unwrap();
+
+        Repository::<Snippet>::delete(&store, tmux.id).unwrap();
+        let host_after: Host = store.get(host.id).unwrap().unwrap();
+        let group_after: Group = store.get(group.id).unwrap().unwrap();
+        let bystander_after: Host = store.get(bystander.id).unwrap().unwrap();
+        assert_eq!(host_after.settings.startup_snippet, None);
+        assert_eq!(host_after.settings.username.as_deref(), Some("root"));
+        assert_eq!(group_after.settings.startup_snippet, None);
+        assert_eq!(bystander_after.settings.startup_snippet, Some(other.id));
     }
 
     #[test]

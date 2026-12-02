@@ -11,8 +11,8 @@ use gpui::{
     InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Styled as _,
     Subscription, Task, Window, div,
 };
-use ssherlock_core::ConnectTarget;
 use ssherlock_core::keychain::Key;
+use ssherlock_core::{ConnectTarget, SecretString};
 use ssherlock_ssh::{ConnectionHandle, ConnectionState, KeyInstall, SessionEvent, spawn_shell};
 use ssherlock_terminal::{PtyExit, PtyIo, PtyOutput, TerminalSize};
 use tokio::sync::mpsc;
@@ -58,19 +58,22 @@ impl Focusable for RemoteTerminal {
 }
 
 impl RemoteTerminal {
-    /// Connects to `target` with `options` and shows its shell. Missing parts come from the
+    /// Connects to `target` with `options` and shows its shell, typing `startup` into each new
+    /// shell once it's ready (CONN-16). Missing parts come from the
     /// [`SshEnvironment`](super::SshEnvironment): the local user name, port 22, the default key
     /// files.
     pub fn new(
         target: &ConnectTarget,
         options: &ConnectOptions,
+        startup: Option<SecretString>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let prepared = prepare_connection(target, options, cx);
         let size = TerminalSize::default();
         let (pty, connection, events, failure) = match prepared.setup {
-            Ok(setup) => {
+            Ok(mut setup) => {
+                setup.config.startup = startup;
                 let (tx, rx) = mpsc::channel(EVENT_CAPACITY);
                 let (pty, connection) =
                     spawn_shell(setup.config, setup.host_keys, size, tx, &setup.runtime);

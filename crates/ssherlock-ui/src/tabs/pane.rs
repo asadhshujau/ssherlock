@@ -1,5 +1,7 @@
 //! [`Pane`]: a tab bar over the active tab's terminal.
 
+use std::collections::VecDeque;
+
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, AppContext as _, Context, Entity, EntityId, FocusHandle, Focusable,
@@ -7,7 +9,9 @@ use gpui::{
     StatefulInteractiveElement as _, Styled as _, Subscription, Window, div,
 };
 use ssherlock_core::hosts::{Colour, Host};
-use ssherlock_core::{ConnectTarget, Id};
+use ssherlock_core::keychain::Key;
+use ssherlock_core::snippets::Snippet;
+use ssherlock_core::{ConnectTarget, Id, SecretString};
 
 use super::actions::{
     CloseTab, MoveTabLeft, MoveTabRight, NewTab, NextTab, PinTab, PreviousTab, RenameTab, ShowHosts,
@@ -18,7 +22,10 @@ use crate::forwarding::ForwardsModel;
 use crate::hosts::{ConnectRequest, HostList, HostListEvent, HostsModel};
 use crate::notify;
 use crate::snippets::actions::RunSnippet;
-use crate::snippets::{SnippetLauncher, SnippetLauncherEvent, SnippetRun, SnippetRunRequest};
+use crate::snippets::{
+    SnippetLauncher, SnippetLauncherEvent, SnippetRun, SnippetRunRequest, VariablesEvent,
+    VariablesForm,
+};
 use crate::ssh::actions::QuickConnect;
 use crate::ssh::{ConnectOptions, QuickConnectBar, QuickConnectEvent, RemoteTerminal};
 use crate::terminal::{TerminalView, TerminalViewEvent};
@@ -97,6 +104,14 @@ struct PaneTab {
     _subscription: Subscription,
 }
 
+/// A saved host waiting for its startup snippet's values before its tab opens (SNIP-06).
+struct WaitingConnect {
+    request: ConnectRequest,
+    snippet: Snippet,
+    /// A key to add to the host's `authorized_keys` once connected (KEY-07).
+    key: Option<Key>,
+}
+
 /// An in-progress rename.
 struct Rename {
     tab: EntityId,
@@ -134,6 +149,10 @@ pub struct Pane {
     quick_connect: Option<(Entity<QuickConnectBar>, Subscription)>,
     /// Choosing a snippet to run in a tab (SNIP-04, SNIP-07), and the tab it runs in.
     snippet_launcher: Option<(Entity<SnippetLauncher>, EntityId, Subscription)>,
+    /// Asking for a startup snippet's values, for the connection it's for.
+    startup_form: Option<(Entity<VariablesForm>, WaitingConnect, Subscription)>,
+    /// Further connections waiting to ask, oldest first.
+    waiting: VecDeque<WaitingConnect>,
     /// The hosts page, if saved hosts are set up (`HostsModel` installed).
     hosts: Option<(Entity<HostList>, Subscription)>,
     /// Whether the hosts page is in front rather than the active tab.
@@ -148,6 +167,9 @@ impl Focusable for Pane {
         }
         if let Some((launcher, _, _)) = &self.snippet_launcher {
             return launcher.focus_handle(cx);
+        }
+        if let Some((form, _, _)) = &self.startup_form {
+            return form.focus_handle(cx);
         }
         if let Some(hosts) = self.visible_hosts() {
             return hosts.focus_handle(cx);
@@ -173,6 +195,8 @@ impl Pane {
             rename: None,
             quick_connect: None,
             snippet_launcher: None,
+            startup_form: None,
+            waiting: VecDeque::new(),
             hosts,
             is_showing_hosts: false,
             focus_handle: cx.focus_handle(),
@@ -234,25 +258,119 @@ impl Pane {
             }
             HostListEvent::RunSnippet(request) => self.open_run(request, window, cx),
             HostListEvent::ExportKey { request, key } => {
-                let view = self.open_saved_host(request, window, cx);
                 let key = HostsModel::global(cx).and_then(|m| m.read(cx).key(*key).cloned());
-                if let Some(key) = key {
-                    view.update(cx, |view, cx| view.install_key(&key, cx));
-                }
+                self.connect_saved(request.as_ref().clone(), key, window, cx);
             }
         }
     }
 
-    /// Opens a tab connected to a saved host, marked with its colour, notes the connection for
-    /// Recents and the host's open sessions, and starts the host's rules that start on connect.
-    /// Returns the tab's terminal.
+    /// Opens a tab connected to a saved host. If its startup snippet asks for values, they're
+    /// asked for first, and the tab opens once they're given (or the snippet is skipped).
     pub fn open_saved_host(
         &mut self,
         request: &ConnectRequest,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Entity<RemoteTerminal> {
-        let view = self.open_remote(&request.target, &request.options, Some(request), window, cx);
+    ) {
+        self.connect_saved(request.clone(), None, window, cx);
+    }
+
+    /// [`open_saved_host`](Self::open_saved_host), then adds `key` to the host's
+    /// `authorized_keys` over the new connection.
+    fn connect_saved(
+        &mut self,
+        request: ConnectRequest,
+        key: Option<Key>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let snippet = request
+            .startup_snippet
+            .and_then(|id| HostsModel::global(cx)?.read(cx).snippet(id).cloned());
+        let Some(snippet) = snippet else {
+            self.open_saved_tab(&request, None, key.as_ref(), window, cx);
+            return;
+        };
+        let template = snippet.template();
+        if template.is_plain() {
+            let script = template.render(&[]).ok();
+            self.open_saved_tab(&request, script, key.as_ref(), window, cx);
+            return;
+        }
+        self.waiting.push_back(WaitingConnect {
+            request,
+            snippet,
+            key,
+        });
+        self.ask_startup(window, cx);
+    }
+
+    /// Asks for the next waiting connection's startup snippet values, if no form is up.
+    fn ask_startup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.startup_form.is_some() {
+            return;
+        }
+        let Some(waiting) = self.waiting.pop_front() else {
+            return;
+        };
+        let host = HostsModel::global(cx)
+            .and_then(|m| {
+                m.read(cx)
+                    .host(waiting.request.host)
+                    .map(|h| h.title().into_owned())
+            })
+            .unwrap_or_default();
+        let heading = format!("Connect to {host}: {}", waiting.snippet.title());
+        let form = cx
+            .new(|cx| VariablesForm::new(&waiting.snippet, "Connect", window, cx).titled(heading));
+        let subscription = cx.subscribe_in(
+            &form,
+            window,
+            |pane, _, event: &VariablesEvent, window, cx| {
+                let Some((_, waiting, _)) = pane.startup_form.take() else {
+                    return;
+                };
+                // Cancelling skips the snippet, not the connection.
+                let VariablesEvent::Done(script) = event;
+                pane.open_saved_tab(
+                    &waiting.request,
+                    script.clone(),
+                    waiting.key.as_ref(),
+                    window,
+                    cx,
+                );
+                pane.ask_startup(window, cx);
+            },
+        );
+        form.focus_handle(cx).focus(window);
+        self.startup_form = Some((form, waiting, subscription));
+        cx.notify();
+    }
+
+    /// Whether a startup snippet's values are being asked for.
+    pub fn is_asking_startup(&self) -> bool {
+        self.startup_form.is_some()
+    }
+
+    /// Opens a tab connected to a saved host, marked with its colour, typing `startup` into its
+    /// shell; notes the connection for Recents and the host's open sessions, starts the host's
+    /// rules that start on connect, and adds `key` to its `authorized_keys` if given.
+    fn open_saved_tab(
+        &mut self,
+        request: &ConnectRequest,
+        startup: Option<SecretString>,
+        key: Option<&Key>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let view = self.open_remote(
+            &request.target,
+            &request.options,
+            startup,
+            Some(request),
+            window,
+            cx,
+        );
         if let Some(model) = HostsModel::global(cx) {
             model.update(cx, |model, cx| {
                 model.record_connection(request.host, cx);
@@ -268,7 +386,9 @@ impl Pane {
                 forwards.start_auto(request.host, &connection, cx);
             });
         }
-        view
+        if let Some(key) = key {
+            view.update(cx, |view, cx| view.install_key(key, cx));
+        }
     }
 
     /// Opens a tab running `request`'s snippet on its hosts (SNIP-05).
@@ -309,18 +429,19 @@ impl Pane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.open_remote(target, &ConnectOptions::default(), None, window, cx);
+        self.open_remote(target, &ConnectOptions::default(), None, None, window, cx);
     }
 
     fn open_remote(
         &mut self,
         target: &ConnectTarget,
         options: &ConnectOptions,
+        startup: Option<SecretString>,
         saved: Option<&ConnectRequest>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<RemoteTerminal> {
-        let view = cx.new(|cx| RemoteTerminal::new(target, options, window, cx));
+        let view = cx.new(|cx| RemoteTerminal::new(target, options, startup, window, cx));
         let subscription = cx.subscribe_in(&view, window, |pane, view, event, window, cx| {
             pane.terminal_event(view.entity_id(), event, window, cx);
         });
@@ -791,6 +912,9 @@ impl Render for Pane {
             })
             .when_some(self.snippet_launcher.as_ref(), |d, (launcher, _, _)| {
                 d.child(launcher.clone())
+            })
+            .when_some(self.startup_form.as_ref(), |d, (form, _, _)| {
+                d.child(form.clone())
             })
     }
 }
@@ -1294,6 +1418,69 @@ mod tests {
         // Closing the tab is all it takes to be done with it.
         cx.dispatch_action(CloseTab);
         assert!(pane.read_with(cx, |p, _| p.tab_count() == 0));
+        let _ = std::fs::remove_dir_all(&dir);
+        drop(runtime);
+    }
+
+    /// SNIP-06, CONN-16: a host's startup snippet asks for its values before the tab
+    /// connects, then is typed into the shell once it's ready.
+    #[gpui::test]
+    fn a_startup_snippet_is_asked_for_then_typed(cx: &mut TestAppContext) {
+        use ssherlock_core::snippets::Snippet;
+
+        use crate::forwarding::test_support::wait_until;
+        use crate::snippets::test_support::shell_server;
+
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let (port, typed) = runtime.block_on(shell_server("lab"));
+        let dir = std::env::temp_dir().join(format!(
+            "ssherlock-startup-{}",
+            ssherlock_core::Id::<()>::generate()
+        ));
+        // The server's key is trusted already, so nothing else is asked.
+        let key = include_str!("../../../ssherlock-ssh/tests/fixtures/id_ed25519.pub");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("known_hosts"),
+            format!("[127.0.0.1]:{port} {}", key.trim()),
+        )
+        .unwrap();
+        cx.update(|cx| {
+            cx.set_global(crate::runtime::TokioHandle::new(runtime.handle().clone()));
+            cx.set_global(crate::ssh::SshEnvironment::new(
+                dir.join("known_hosts"),
+                Vec::new(),
+                None,
+                Some("tester".into()),
+            ));
+        });
+        let now = ssherlock_core::Timestamp::UNIX_EPOCH;
+        let snippet = Snippet::new("Go to the app", "cd {{dir:/srv}}", now);
+        let mut host = ssherlock_core::hosts::Host::new("127.0.0.1".parse().unwrap(), now);
+        host.label = "lab".into();
+        host.settings.port = ssherlock_core::Port::new(port);
+        host.settings.startup_snippet = Some(snippet.id);
+        let (pane, model, cx) = pane_with_hosts(&[host], cx);
+        model.update(cx, |m, cx| m.save_snippet(snippet, cx));
+        cx.run_until_parked();
+
+        cx.simulate_keystrokes("enter");
+        let state = |cx: &mut VisualTestContext| {
+            pane.read_with(cx, |p, _| (p.is_asking_startup(), p.tab_count()))
+        };
+        assert_eq!(state(cx), (true, 0), "the values come first");
+        cx.simulate_input("/var/www");
+        cx.simulate_keystrokes("enter");
+        assert_eq!(state(cx), (false, 1), "then the tab opens");
+
+        wait_until(cx, "the startup snippet to be typed", |_| {
+            typed.lock().unwrap().contains("cd /var/www\r")
+        });
+        assert_eq!(*typed.lock().unwrap(), "cd /var/www\r");
         let _ = std::fs::remove_dir_all(&dir);
         drop(runtime);
     }

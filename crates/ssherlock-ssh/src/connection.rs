@@ -15,6 +15,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use ssherlock_core::SecretString;
 use ssherlock_core::forwarding::Forward;
 use ssherlock_terminal::{PtyExit, PtyIo, PtyOutput, PtyPeer, TerminalSize};
 use tokio::sync::{mpsc, oneshot, watch};
@@ -99,6 +100,9 @@ pub struct RemoteShellConfig {
     pub reconnect: ReconnectPolicy,
     /// Where typed passphrases are remembered between logins, if anywhere (KEY-11).
     pub passphrases: Option<PassphraseCache>,
+    /// Typed into every new shell once it's ready, reconnects included (CONN-16, SNIP-06):
+    /// a startup snippet with its variables filled in. Ignored without a shell.
+    pub startup: Option<SecretString>,
 }
 
 impl RemoteShellConfig {
@@ -110,6 +114,7 @@ impl RemoteShellConfig {
             keep_alive: KeepAlive::default(),
             reconnect: ReconnectPolicy::default(),
             passphrases: None,
+            startup: None,
         }
     }
 }
@@ -417,7 +422,7 @@ impl Supervisor {
             let served = async {
                 match (front, shell) {
                     (Front::Shell { peer, size }, Some(shell)) => {
-                        Some(bridge(shell, peer, size).await)
+                        Some(bridge(shell, peer, size, config.startup.as_ref()).await)
                     }
                     (Front::Shell { .. }, None) => {
                         // `establish` always opens a shell for a terminal.
