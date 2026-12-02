@@ -207,6 +207,17 @@ pub fn encode_paste(text: &str, modes: TerminalModes) -> Vec<u8> {
     }
 }
 
+/// The bytes that type `text` into the program and press Enter, to run a snippet (SNIP-04).
+///
+/// It goes in as a paste, so a shell that asked for bracketed paste takes all its lines as one
+/// edit and runs them on the one Enter at the end; otherwise each line break runs its line as it
+/// arrives. Line breaks and spaces at the end are dropped, so the command runs once.
+pub fn encode_run(text: &str, modes: TerminalModes) -> Vec<u8> {
+    let mut bytes = encode_paste(text.trim_end(), modes);
+    bytes.push(b'\r');
+    bytes
+}
+
 /// Whether `text` would be sent as more than one line, so pasting it deserves a confirmation.
 /// A single trailing line break doesn't count.
 pub fn is_multiline(text: &str) -> bool {
@@ -510,6 +521,30 @@ mod tests {
                 String::from_utf8(encode_paste(text, *modes)).unwrap(),
                 *expected,
                 "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn running_types_the_text_then_presses_enter_once() {
+        let plain = TerminalModes::default();
+        let bracketed = modes(b"\x1b[?2004h");
+        let cases: &[(&str, TerminalModes, &str)] = &[
+            ("uptime", plain, "uptime\r"),
+            ("uptime\n\n  ", plain, "uptime\r"),
+            ("cd /srv\nls\n", plain, "cd /srv\rls\r"),
+            (
+                "cd /srv\nls\n",
+                bracketed,
+                "\x1b[200~cd /srv\rls\x1b[201~\r",
+            ),
+            ("", plain, "\r"),
+        ];
+        for (text, modes, expected) in cases {
+            assert_eq!(
+                String::from_utf8(encode_run(text, *modes)).unwrap(),
+                *expected,
+                "{text:?}"
             );
         }
     }

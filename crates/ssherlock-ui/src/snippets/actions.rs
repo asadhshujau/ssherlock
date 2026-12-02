@@ -1,5 +1,6 @@
 //! Actions of the snippets views. The Snippets page's are bound under the key context
-//! `SnippetList`, the snippet form's under `SnippetEditor`.
+//! `SnippetList`, the snippet form's under `SnippetEditor`, the variables form's under
+//! `SnippetVariables`. Running a snippet in a terminal is bound under `Pane`.
 
 use gpui::actions;
 
@@ -20,5 +21,11 @@ actions!(
         SaveSnippetEditor,
         /// Closes the snippet form without saving.
         CancelSnippetEditor,
+        /// Chooses a snippet and runs it in the active terminal tab.
+        RunSnippet,
+        /// Runs the snippet with the values typed into its variables form.
+        RunWithValues,
+        /// Closes the variables form without running anything.
+        CancelRun,
     ]
 );
