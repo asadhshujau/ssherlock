@@ -77,7 +77,7 @@ Progress (update in the PR that changes a phase's status):
 | 3 — Hosts, groups & storage | done (exit check on GNOME Wayland by hand, Xvfb, weston and a headless GNOME Shell; macOS by CI). HOST-02 and APP-16 have leftovers noted in FEATURES.md |
 | 4 — Keychain | done (exit check headless against the Docker test server, with the vault key in a file; macOS by CI) |
 | 5 — Port forwarding | done: M1 reached. The exit check ran headless against OpenSSH in Docker (Linux CI) and an in-process server (both platforms): local forward to a service on the server, SOCKS by name, remote forward, restart after a dropped session. The browser check is in MANUAL-CHECKS.md |
-| 6 — Snippets | in progress |
+| 6 — Snippets | done. The exit check ran headless against five in-process SSH servers: a snippet with two variables run on five hosts showed five outputs and exit statuses. SNIP-08 has a leftover noted in FEATURES.md |
 | 7 – 14 | not started |
 
 Manual checks still to run are tracked in [`MANUAL-CHECKS.md`](MANUAL-CHECKS.md). They don't
@@ -271,7 +271,7 @@ Work:
 
 Exit: four-pane split with broadcast; autocomplete suggests from history; theme import of an `.itermcolors` file.
 
-Features: TERM-04, 06, 07, 14…18, 20…24, 26, HOST-10, HOST-15, APP-07; the rest of TERM-11 (ligatures, fallback fonts) and TERM-13 (audible bell, notifications).
+Features: TERM-04, 06, 07, 14…18, 20…24, 26, HOST-10, HOST-15, APP-07; the rest of TERM-11 (ligatures, fallback fonts), TERM-13 (audible bell, notifications) and SNIP-08 (save the last command, from shell integration).
 
 ---
 
