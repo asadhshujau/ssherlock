@@ -70,6 +70,29 @@ On a Mac:
 - [ ] The rule editor and the Port forwarding page look right in light and dark mode, and
       Cmd+Enter saves in the rule editor.
 
+### Phase 6 — Snippets
+
+Against real servers:
+
+- [ ] Run a snippet in a terminal tab (Cmd+S on a Mac, Ctrl+Shift+S on Linux) with a
+      multi-line script in bash and in zsh: all lines run, once, and the shell's own prompt
+      comes back after them.
+- [ ] Select three or more real hosts (or a group) and press R: the run tab shows each one's
+      output and exit status; a host that's down says why; a password prompt for one host is
+      asked once and the others carry on.
+- [ ] Give a host a startup snippet (e.g. `cd /var/log`), connect, and check it runs once the
+      prompt shows. Turn Wi-Fi off and on: after the reconnect it runs again. With a slow login
+      (MOTD, `.bashrc` that takes a second) it still waits for the prompt.
+- [ ] A startup snippet with a variable asks for it before the tab connects; Esc connects
+      without running it.
+
+On a Mac:
+
+- [ ] Right-click a terminal with text selected: **Save as Snippet…** opens the snippet form
+      with the selection; with nothing selected the item is greyed out.
+- [ ] The Snippets page, the snippet form, the snippet list over a terminal, the variables form
+      and the run tab look right in light and dark mode.
+
 ## Done
 
 | Date | Phase | Check | Result |

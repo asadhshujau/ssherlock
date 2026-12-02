@@ -4,9 +4,10 @@ A Rust SSH client. Hosts, keys, port forwarding, snippets, SFTP, sync — everyt
 SSH client should do, with no paid tier. Built with [gpui](https://crates.io/crates/gpui) and
 [russh](https://crates.io/crates/russh).
 
-> **Status: early development (Phase 5 done, milestone M1; Phase 6 next).** SSHerlock runs
-> local terminals in tabs, keeps saved hosts in nested groups, connects to them with saved keys
-> and passwords, and forwards ports over them. Snippets come in Phase 6. Follow
+> **Status: early development (Phase 6 done; Phase 7, SFTP, next).** SSHerlock runs local
+> terminals in tabs, keeps saved hosts in nested groups, connects to them with saved keys and
+> passwords, forwards ports over them, and runs saved snippets in a terminal or on many hosts at
+> once. Follow
 > [docs/PLAN.md](docs/PLAN.md) for the build order and [docs/FEATURES.md](docs/FEATURES.md) for
 > the full checklist.
 
@@ -61,9 +62,29 @@ SSH client should do, with no paid tier. Built with [gpui](https://crates.io/cra
   back. On that page, Enter or Space starts or stops the rule under the cursor, E opens its
   host's editor, and Shift+S stops everything.
 
+- **Snippets** (in the Hosts sidebar): saved commands or scripts with a name, description and
+  tags, kept in packages. A script can ask for values each time it runs: `{{branch}}`, a default
+  with `{{branch:main}}`, or a hidden value with `{{secret:token}}`, which is never saved.
+  Braces that aren't a variable, like a Go template's `{{.State}}`, are left alone, and `\{{`
+  keeps braces that would otherwise read as one.
+  - **In a terminal**, Cmd+S (Ctrl+Shift+S on Linux) opens a searchable list. The snippet chosen
+    is typed into the shell and run, after asking for its values.
+  - **On many hosts**, select hosts on the Hosts page (or a group or tag in the sidebar), press
+    R or **Run snippet…**, and pick one. A new tab runs it on all of them at once, each over its
+    own connection without a shell, and shows every host's output and exit status.
+  - **On connect**, a host or group can pick a **startup snippet** (in the host editor, under
+    *When a shell starts*), typed into each new shell once it's ready, reconnects included.
+  - **From a selection**, Cmd+Shift+S (Ctrl+Shift+Alt+S on Linux), or **Save as Snippet…** in
+    the terminal's right-click menu, saves the selected text as a new snippet.
+
+  On the Snippets page, N adds a snippet, Shift+N a package, Enter or E edits, Cmd/Ctrl+D
+  duplicates, Delete deletes, and / searches.
+
 | Shortcut | macOS | Linux |
 |----------|-------|-------|
 | Quick connect | Cmd+O | Ctrl+Shift+O |
+| Run a snippet in this terminal | Cmd+S | Ctrl+Shift+S |
+| Save the selection as a snippet | Cmd+Shift+S | Ctrl+Shift+Alt+S |
 | Hosts page | Cmd+Shift+H | Ctrl+Shift+H |
 | Pin / unpin tab | Cmd+Alt+P | Ctrl+Shift+Alt+P |
 | Add a key to this server's `authorized_keys` | Cmd+Alt+K | Ctrl+Shift+Alt+K |
@@ -82,9 +103,9 @@ setting when it starts.
 
 On Linux the shortcuts add Shift so plain Ctrl keys still reach the shell. All of them are in
 [keymap/default.json](crates/ssherlock-ui/src/keymap/default.json). Right-click in a terminal
-for copy, paste, find, clear scrollback and reset.
+for copy, paste, save as snippet, find, clear scrollback and reset.
 
-SSHerlock keeps its database of saved hosts, keys, identities and forwarding rules
+SSHerlock keeps its database of saved hosts, keys, identities, forwarding rules and snippets
 (`ssherlock.db`), its `known_hosts` and its logs in its data folder:
 `~/.local/share/ssherlock/` on Linux, `~/Library/Application Support/io.github.asadhshujau.SSHerlock/`
 on macOS.

@@ -32,7 +32,7 @@ documented in a doc comment, no secrets logged, box ticked here.
 - [ ] **CONN-13** SOCKS4 / SOCKS5 proxy (Pro)
 - [ ] **CONN-14** Agent forwarding (Pro)
 - [ ] **CONN-15** Environment variables per host (Pro)
-- [~] **CONN-16** Startup snippet / command run on connect (Pro)
+- [x] **CONN-16** Startup snippet / command run on connect (Pro)
 - [x] **CONN-17** Per-host cipher, KEX, MAC and host-key algorithm preferences (Free)
 - [x] **CONN-18** Compression toggle (Free)
 - [ ] **CONN-19** Mosh (Free)
@@ -42,7 +42,7 @@ documented in a doc comment, no secrets logged, box ticked here.
 - [x] **CONN-23** Quick connect bar: `user@host:port`, `ssh://` URLs, fuzzy match saved hosts (Free)
 - [ ] **CONN-24** `ssh://` URL scheme handler at OS level (Free)
 - [ ] **CONN-25** X11 forwarding (+)
-- [~] **CONN-26** Run a single remote command without opening a shell (+)
+- [x] **CONN-26** Run a single remote command without opening a shell (+)
 - [x] **CONN-27** Connection status indicator: connected / reconnecting / latency (Free)
 
 ## 2. Hosts & organisation (HOST)
@@ -132,14 +132,15 @@ documented in a doc comment, no secrets logged, box ticked here.
 
 ## 6. Snippets (SNIP)
 
-- [~] **SNIP-01** Snippets: name, script, description, tags (Free)
-- [~] **SNIP-02** Packages / folders of snippets (Pro)
-- [~] **SNIP-03** Variables `{{name}}` prompted at run time, defaults, secret variables masked (Pro)
-- [~] **SNIP-04** Run in current terminal (Free)
-- [~] **SNIP-05** Run on selected hosts / group, parallel, per-host output and exit status (Pro)
-- [~] **SNIP-06** Startup snippet per host (Pro)
-- [~] **SNIP-07** Snippet hotkeys and command-palette access (Free)
+- [x] **SNIP-01** Snippets: name, script, description, tags (Free)
+- [x] **SNIP-02** Packages / folders of snippets (Pro)
+- [x] **SNIP-03** Variables `{{name}}` prompted at run time, defaults, secret variables masked (Pro)
+- [x] **SNIP-04** Run in current terminal (Free)
+- [x] **SNIP-05** Run on selected hosts / group, parallel, per-host output and exit status (Pro)
+- [x] **SNIP-06** Startup snippet per host (Pro)
+- [x] **SNIP-07** Snippet hotkeys and command-palette access (Free)
 - [~] **SNIP-08** Save selection or last command as snippet (Pro)
+  _Left: saving the last command run, with shell integration (Phase 9)._
 - [ ] **SNIP-09** Shared team snippets (Team)
 - [ ] **SNIP-10** Snippet run history (+)
 
