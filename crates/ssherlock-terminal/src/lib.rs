@@ -27,7 +27,7 @@ pub use error::TerminalError;
 pub use handle::TerminalHandle;
 pub use input::{
     Key, Modifiers, MouseAction, MouseButton, MouseInput, encode_alternate_scroll, encode_focus,
-    encode_key, encode_mouse, encode_paste, is_multiline,
+    encode_key, encode_mouse, encode_paste, encode_run, is_multiline,
 };
 pub use link::Link;
 pub use palette::{Palette, Rgb};

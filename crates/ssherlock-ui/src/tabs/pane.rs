@@ -16,6 +16,9 @@ use super::list::{Step, TabList};
 use crate::components::{InputKind, Tab, TabBar, TextInput, TextInputEvent};
 use crate::forwarding::ForwardsModel;
 use crate::hosts::{ConnectRequest, HostList, HostListEvent, HostsModel};
+use crate::notify;
+use crate::snippets::actions::RunSnippet;
+use crate::snippets::{SnippetLauncher, SnippetLauncherEvent};
 use crate::ssh::actions::QuickConnect;
 use crate::ssh::{ConnectOptions, QuickConnectBar, QuickConnectEvent, RemoteTerminal};
 use crate::terminal::{TerminalView, TerminalViewEvent};
@@ -55,6 +58,14 @@ impl TabView {
                 let view = view.read(cx);
                 view.title(cx).or_else(|| Some(view.label().clone()))
             }
+        }
+    }
+
+    /// The terminal the tab shows.
+    fn terminal(&self, cx: &gpui::App) -> Entity<TerminalView> {
+        match self {
+            Self::Local(view) => view.clone(),
+            Self::Remote(view) => view.read(cx).terminal().clone(),
         }
     }
 
@@ -115,6 +126,8 @@ pub struct Pane {
     tabs: TabList<PaneTab>,
     rename: Option<Rename>,
     quick_connect: Option<(Entity<QuickConnectBar>, Subscription)>,
+    /// Choosing a snippet to run in a tab (SNIP-04, SNIP-07), and the tab it runs in.
+    snippet_launcher: Option<(Entity<SnippetLauncher>, EntityId, Subscription)>,
     /// The hosts page, if saved hosts are set up (`HostsModel` installed).
     hosts: Option<(Entity<HostList>, Subscription)>,
     /// Whether the hosts page is in front rather than the active tab.
@@ -126,6 +139,9 @@ impl Focusable for Pane {
     fn focus_handle(&self, cx: &gpui::App) -> FocusHandle {
         if let Some((bar, _)) = &self.quick_connect {
             return bar.focus_handle(cx);
+        }
+        if let Some((launcher, _, _)) = &self.snippet_launcher {
+            return launcher.focus_handle(cx);
         }
         if let Some(hosts) = self.visible_hosts() {
             return hosts.focus_handle(cx);
@@ -150,6 +166,7 @@ impl Pane {
             tabs: TabList::default(),
             rename: None,
             quick_connect: None,
+            snippet_launcher: None,
             hosts,
             is_showing_hosts: false,
             focus_handle: cx.focus_handle(),
@@ -332,6 +349,68 @@ impl Pane {
         bar.focus_handle(cx).focus(window);
         self.quick_connect = Some((bar, subscription));
         cx.notify();
+    }
+
+    /// Opens the snippet list over the active tab; the snippet chosen runs in it.
+    fn run_snippet(&mut self, _: &RunSnippet, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(model) = HostsModel::global(cx) else {
+            return;
+        };
+        let target = match self.tabs.active() {
+            Some(tab) if self.visible_hosts().is_none() => tab.view.entity_id(),
+            _ => {
+                notify::info("Open a terminal tab to run a snippet in it", cx);
+                return;
+            }
+        };
+        if model.read(cx).snippets().is_empty() {
+            notify::info(
+                "There are no snippets yet; add them on the Snippets page",
+                cx,
+            );
+            return;
+        }
+        let launcher = cx.new(|cx| {
+            SnippetLauncher::new(model, "Run a snippet in this terminal", "Run", window, cx)
+        });
+        let subscription = cx.subscribe_in(&launcher, window, Self::launcher_event);
+        launcher.focus_handle(cx).focus(window);
+        self.snippet_launcher = Some((launcher, target, subscription));
+        cx.notify();
+    }
+
+    fn launcher_event(
+        &mut self,
+        _: &Entity<SnippetLauncher>,
+        event: &SnippetLauncherEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((_, target, _)) = self.snippet_launcher.take() else {
+            return;
+        };
+        if let SnippetLauncherEvent::Run { title, script, .. } = event {
+            let terminal = self
+                .tabs
+                .position(|tab| tab.view.entity_id() == target)
+                .and_then(|index| self.tabs.get(index))
+                .map(|tab| tab.view.terminal(cx));
+            let ran = terminal.is_some_and(|terminal| {
+                terminal.update(cx, |terminal, cx| terminal.run_script(script, cx))
+            });
+            if !ran {
+                notify::info(
+                    format!("{title} didn't run: its tab is no longer running"),
+                    cx,
+                );
+            }
+        }
+        self.focus_active(window, cx);
+    }
+
+    /// Whether the snippet list (or a snippet's variables form) is open over a tab.
+    pub fn is_snippet_launcher_open(&self) -> bool {
+        self.snippet_launcher.is_some()
     }
 
     /// Whether the quick connect bar is open.
@@ -633,6 +712,7 @@ impl Render for Pane {
             .on_action(cx.listener(Self::move_tab_right))
             .on_action(cx.listener(Self::rename_tab))
             .on_action(cx.listener(Self::quick_connect))
+            .on_action(cx.listener(Self::run_snippet))
             .on_action(cx.listener(Self::show_hosts))
             .on_action(cx.listener(Self::pin_tab))
             .relative()
@@ -686,6 +766,9 @@ impl Render for Pane {
             )
             .when_some(self.quick_connect.as_ref(), |d, (bar, _)| {
                 d.child(bar.clone())
+            })
+            .when_some(self.snippet_launcher.as_ref(), |d, (launcher, _, _)| {
+                d.child(launcher.clone())
             })
     }
 }
@@ -1003,6 +1086,92 @@ mod tests {
             0,
             "closing the tab ends the session"
         );
+        drop(runtime);
+    }
+
+    /// SNIP-04: a snippet chosen from the list is typed into the active tab and run, after its
+    /// variables are asked for.
+    #[gpui::test]
+    fn a_snippet_runs_in_the_active_tab(cx: &mut TestAppContext) {
+        use ssherlock_core::snippets::Snippet;
+
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let typed = std::env::temp_dir().join(format!(
+            "ssherlock-snippet-run-{}",
+            ssherlock_core::Id::<()>::generate()
+        ));
+        cx.update(|cx| {
+            crate::keymap::init(cx);
+            crate::notify::init(cx);
+            cx.set_global(crate::runtime::TokioHandle::new(runtime.handle().clone()));
+        });
+        let store = std::sync::Arc::new(ssherlock_store::Store::open_in_memory().unwrap());
+        let model = cx.update(|cx| HostsModel::install(store, cx));
+        let now = ssherlock_core::Timestamp::UNIX_EPOCH;
+        model.update(cx, |m, cx| {
+            m.save_snippet(Snippet::new("Uptime", "uptime\n", now), cx);
+            m.save_snippet(Snippet::new("Greet", "echo hello {{who:world}}", now), cx);
+        });
+        cx.run_until_parked();
+        // The tab's program writes what's typed into it to a file, standing in for a shell.
+        let script = format!("cat > '{}'", typed.display());
+        cx.update(|cx| {
+            cx.set_global(DefaultShell(ShellConfig {
+                program: ShellProgram::Command {
+                    program: "/bin/sh".into(),
+                    args: vec!["-c".into(), script.into()],
+                },
+                ..ShellConfig::default()
+            }));
+        });
+        let (pane, cx) = cx.add_window_view(Pane::new);
+        cx.run_until_parked();
+
+        // From the hosts page there's no terminal to run in.
+        cx.dispatch_action(RunSnippet);
+        assert!(!pane.read_with(cx, |p, _| p.is_snippet_launcher_open()));
+
+        cx.dispatch_action(NewTab);
+        cx.run_until_parked();
+        cx.dispatch_action(RunSnippet);
+        assert!(pane.read_with(cx, |p, _| p.is_snippet_launcher_open()));
+        cx.simulate_input("upt");
+        cx.simulate_keystrokes("enter");
+        assert!(
+            !pane.read_with(cx, |p, _| p.is_snippet_launcher_open()),
+            "a snippet without variables runs straight away"
+        );
+
+        cx.dispatch_action(RunSnippet);
+        cx.simulate_input("greet");
+        cx.simulate_keystrokes("enter");
+        let filling = pane.read_with(cx, |p, cx| {
+            p.snippet_launcher
+                .as_ref()
+                .is_some_and(|(l, _, _)| l.read(cx).is_filling())
+        });
+        assert!(filling, "a snippet with variables asks for them first");
+        cx.simulate_input("there");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+
+        let wanted = "uptime\necho hello there\n";
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let mut got = String::new();
+        while std::time::Instant::now() < deadline {
+            got = std::fs::read_to_string(&typed).unwrap_or_default();
+            if got == wanted {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            cx.run_until_parked();
+        }
+        let _ = std::fs::remove_file(&typed);
+        assert_eq!(got, wanted);
         drop(runtime);
     }
 

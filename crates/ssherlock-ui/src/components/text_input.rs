@@ -596,8 +596,13 @@ impl Render for TextInput {
                 .flex()
                 .items_center()
                 .when(is_focused, |d| d.child(caret()))
-                .when_some(self.placeholder.clone(), |d, placeholder| {
-                    d.child(div().text_color(theme.colors.text_muted).child(placeholder))
+                .child(match self.placeholder.clone() {
+                    Some(placeholder) => {
+                        div().text_color(theme.colors.text_muted).child(placeholder)
+                    }
+                    // Something a line tall, so an empty field without a placeholder keeps its
+                    // height instead of shrinking to its border.
+                    None => div().child("\u{200b}"),
                 })
         } else if self.buffer.is_all_selected() {
             div().child(

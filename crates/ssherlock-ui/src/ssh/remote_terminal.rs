@@ -134,6 +134,11 @@ impl RemoteTerminal {
         self.terminal.read(cx).title().cloned()
     }
 
+    /// The terminal showing the shell.
+    pub fn terminal(&self) -> &Entity<TerminalView> {
+        &self.terminal
+    }
+
     /// `user@host[:port]`.
     pub fn label(&self) -> &SharedString {
         &self.label

@@ -15,12 +15,13 @@ use gpui::{
     ScrollDelta, ScrollWheelEvent, SharedString, StatefulInteractiveElement as _, Styled as _,
     Subscription, Task, WeakEntity, Window, canvas, div,
 };
+use ssherlock_core::{ExposeSecret as _, SecretString};
 use ssherlock_terminal::{
     CellSide, GridPoint, Link, Modifiers, MouseAction, MouseInput, MouseReporting, PtyExit,
     ScrollAmount, SearchDirection, SearchStatus, SelectionKind, ShellConfig, Snapshot,
     TerminalConfig, TerminalError, TerminalEvent, TerminalHandle, TerminalSize,
-    encode_alternate_scroll, encode_focus, encode_key, encode_mouse, encode_paste, is_multiline,
-    spawn_local,
+    encode_alternate_scroll, encode_focus, encode_key, encode_mouse, encode_paste, encode_run,
+    is_multiline, spawn_local,
 };
 
 use super::actions::{
@@ -546,6 +547,20 @@ impl TerminalView {
             _subscription: subscription,
         });
         cx.notify();
+    }
+
+    /// Types `script` into the program and presses Enter, to run a snippet (SNIP-04). Unlike a
+    /// paste it doesn't ask first: choosing the snippet was the decision to run it. Returns
+    /// `false` if no program is running to take it.
+    pub fn run_script(&mut self, script: &SecretString, cx: &mut Context<Self>) -> bool {
+        let Some((_, snapshot)) = self.handle() else {
+            return false;
+        };
+        // The pty takes a plain `Vec`; it's dropped once written.
+        let bytes = encode_run(script.expose_secret(), snapshot.modes);
+        self.write(bytes);
+        cx.notify();
+        true
     }
 
     /// Opens the right-click menu at `position`.

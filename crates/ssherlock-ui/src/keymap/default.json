@@ -11,7 +11,8 @@
       "ctrl-shift-pageup": "pane::MoveTabLeft",
       "ctrl-shift-pagedown": "pane::MoveTabRight",
       "mod-r": "pane::RenameTab",
-      "mod-o": "ssh::QuickConnect"
+      "mod-o": "ssh::QuickConnect",
+      "mod-s": "snippets::RunSnippet"
     }
   },
   {
@@ -144,6 +145,14 @@
       "secondary-enter": "snippets::SaveSnippetEditor",
       "secondary-s": "snippets::SaveSnippetEditor",
       "escape": "snippets::CancelSnippetEditor"
+    }
+  },
+  {
+    "context": "SnippetVariables",
+    "bindings": {
+      "enter": "snippets::RunWithValues",
+      "secondary-enter": "snippets::RunWithValues",
+      "escape": "snippets::CancelRun"
     }
   },
   {
