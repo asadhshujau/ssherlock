@@ -13,6 +13,7 @@ pub mod main_window;
 pub mod notify;
 pub mod platform;
 pub mod runtime;
+pub mod snippets;
 pub mod ssh;
 pub mod tabs;
 pub mod terminal;
@@ -38,6 +39,7 @@ pub fn init(tokio: tokio::runtime::Handle, cx: &mut App) {
     ssh::init(cx);
     hosts::init(cx);
     forwarding::init(cx);
+    snippets::init(cx);
     keychain::init(cx);
     // Last, so every feature's actions exist when their bindings are built.
     keymap::init(cx);

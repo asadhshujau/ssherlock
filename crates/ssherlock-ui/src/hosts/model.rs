@@ -1,5 +1,5 @@
-//! [`HostsModel`]: the saved hosts, groups, trash, keys and identities, shared by every view
-//! that shows them.
+//! [`HostsModel`]: the saved hosts, groups, trash, keys, identities and snippets, shared by every
+//! view that shows them.
 //!
 //! One per app. It owns the [`Store`] and keeps an in-memory copy of what's in it, so views
 //! render from memory and never touch the database. Every change goes to the store on a
@@ -9,7 +9,7 @@
 //! It also unlocks the [`Vault`] once the database is open, so views can seal secrets before
 //! saving them and connections can open them. Keys and identities live here rather than in a
 //! model of their own because hosts need identities to resolve, and the keychain needs hosts to
-//! say what uses a key.
+//! say what uses a key. Snippets live here too, because hosts name their startup snippet.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -19,6 +19,7 @@ use gpui::{App, AppContext as _, Context, Entity, Global, SharedString, Task};
 use ssherlock_core::forwarding::ForwardRule;
 use ssherlock_core::hosts::{Group, Host};
 use ssherlock_core::keychain::{Identity, Key};
+use ssherlock_core::snippets::{Snippet, SnippetPackage};
 use ssherlock_core::trash::TrashEntry;
 use ssherlock_core::{Id, Timestamp};
 use ssherlock_store::vault::MemoryKeyHolder;
@@ -59,6 +60,8 @@ struct Snapshot {
     identities: Vec<Identity>,
     /// Every host's port-forwarding rules, oldest first.
     forward_rules: Vec<ForwardRule>,
+    snippets: Vec<Snippet>,
+    snippet_packages: Vec<SnippetPackage>,
 }
 
 impl Snapshot {
@@ -72,6 +75,8 @@ impl Snapshot {
             keys: store.list()?,
             identities: store.list()?,
             forward_rules: store.list()?,
+            snippets: store.list()?,
+            snippet_packages: store.list()?,
         })
     }
 }
@@ -285,6 +290,26 @@ impl HostsModel {
             .filter(move |r| r.host == host)
     }
 
+    /// Every saved snippet, in no particular order.
+    pub fn snippets(&self) -> &[Snippet] {
+        &self.data.snippets
+    }
+
+    /// The snippet with `id`, if it's saved.
+    pub fn snippet(&self, id: Id<Snippet>) -> Option<&Snippet> {
+        self.data.snippets.iter().find(|s| s.id == id)
+    }
+
+    /// Every snippet package, in no particular order.
+    pub fn snippet_packages(&self) -> &[SnippetPackage] {
+        &self.data.snippet_packages
+    }
+
+    /// The snippet package with `id`, if it's saved.
+    pub fn snippet_package(&self, id: Id<SnippetPackage>) -> Option<&SnippetPackage> {
+        self.data.snippet_packages.iter().find(|p| p.id == id)
+    }
+
     /// The host with `id`, if it's saved.
     pub fn host(&self, id: Id<Host>) -> Option<&Host> {
         self.data.hosts.iter().find(|h| h.id == id)
@@ -421,6 +446,29 @@ impl HostsModel {
     /// Deletes an identity for good, and stops every host and group from using it.
     pub fn delete_identity(&mut self, id: Id<Identity>, cx: &mut Context<Self>) {
         self.run(move |store| Repository::<Identity>::delete(store, id), cx);
+    }
+
+    /// Saves a new or edited snippet.
+    pub fn save_snippet(&mut self, snippet: Snippet, cx: &mut Context<Self>) {
+        self.run(move |store| store.upsert(&snippet), cx);
+    }
+
+    /// Deletes a snippet for good.
+    pub fn delete_snippet(&mut self, id: Id<Snippet>, cx: &mut Context<Self>) {
+        self.run(move |store| Repository::<Snippet>::delete(store, id), cx);
+    }
+
+    /// Saves a new or renamed snippet package.
+    pub fn save_snippet_package(&mut self, package: SnippetPackage, cx: &mut Context<Self>) {
+        self.run(move |store| store.upsert(&package), cx);
+    }
+
+    /// Deletes a snippet package. Its snippets stay, in no package.
+    pub fn delete_snippet_package(&mut self, id: Id<SnippetPackage>, cx: &mut Context<Self>) {
+        self.run(
+            move |store| Repository::<SnippetPackage>::delete(store, id),
+            cx,
+        );
     }
 
     /// Notes a connection to `id` now, for Recents.
@@ -582,6 +630,32 @@ mod tests {
             assert_eq!(m.keys().len(), 0);
             assert_eq!(m.identity(identity.id).unwrap().key, None);
         });
+    }
+
+    #[gpui::test]
+    fn snippets_and_packages_save_and_delete(cx: &mut TestAppContext) {
+        let model = model(cx);
+        let package = SnippetPackage::new("Docker", Timestamp::UNIX_EPOCH);
+        let mut snippet = Snippet::new("Containers", "docker ps", Timestamp::UNIX_EPOCH);
+        snippet.package = Some(package.id);
+        model.update(cx, |m, cx| {
+            m.save_snippet_package(package.clone(), cx);
+            m.save_snippet(snippet.clone(), cx);
+        });
+        cx.run_until_parked();
+        model.read_with(cx, |m, _| {
+            assert_eq!(m.snippet(snippet.id), Some(&snippet));
+            assert_eq!(m.snippet_package(package.id), Some(&package));
+        });
+        model.update(cx, |m, cx| m.delete_snippet_package(package.id, cx));
+        cx.run_until_parked();
+        model.read_with(cx, |m, _| {
+            assert_eq!(m.snippet_packages().len(), 0);
+            assert_eq!(m.snippet(snippet.id).and_then(|s| s.package), None);
+        });
+        model.update(cx, |m, cx| m.delete_snippet(snippet.id, cx));
+        cx.run_until_parked();
+        assert_eq!(model.read_with(cx, |m, _| m.snippets().len()), 0);
     }
 
     #[gpui::test]

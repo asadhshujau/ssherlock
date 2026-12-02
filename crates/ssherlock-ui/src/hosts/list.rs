@@ -41,6 +41,7 @@ use crate::components::{
 use crate::forwarding::{ForwardsModel, PortAuthority, PortAuthorityEvent};
 use crate::keychain::{IdentityList, KeyList, KeyListEvent};
 use crate::runtime::TokioHandle;
+use crate::snippets::SnippetList;
 use crate::ssh::SshEnvironment;
 use crate::terminal::mono_family;
 use crate::theme::{ActiveTheme as _, Theme};
@@ -82,6 +83,8 @@ pub struct HostList {
     keys: Entity<KeyList>,
     /// The identities page, shown when "Identities" is chosen.
     identities: Entity<IdentityList>,
+    /// The Snippets page, shown when "Snippets" is chosen.
+    pub(crate) snippets: Entity<SnippetList>,
     /// The Port forwarding page, shown when "Rules" is chosen; `None` without a forwards
     /// model (only in tests that don't install one).
     pub(crate) port_authority: Option<Entity<PortAuthority>>,
@@ -108,6 +111,7 @@ impl Focusable for HostList {
             Some((picker, _)) => picker.focus_handle(cx),
             None if self.section == Section::Keys => self.keys.focus_handle(cx),
             None if self.section == Section::Identities => self.identities.focus_handle(cx),
+            None if self.section == Section::Snippets => self.snippets.focus_handle(cx),
             None if self.section == Section::Forwarding => self
                 .port_authority
                 .as_ref()
@@ -123,12 +127,14 @@ impl HostList {
         let search = cx.new(|cx| TextInput::field("", cx).placeholder("Search hosts"));
         let keys = cx.new(|cx| KeyList::new(model.clone(), cx));
         let identities = cx.new(|cx| IdentityList::new(model.clone(), cx));
+        let snippets = cx.new(|cx| SnippetList::new(model.clone(), cx));
         let port_authority = ForwardsModel::global(cx)
             .map(|forwards| cx.new(|cx| PortAuthority::new(model.clone(), forwards, window, cx)));
         let mut subscriptions = vec![
             // The keychain pages' dialogs are drawn over the whole page, so it redraws with them.
             cx.observe(&keys, |_, _, cx| cx.notify()),
             cx.observe(&identities, |_, _, cx| cx.notify()),
+            cx.observe(&snippets, |_, _, cx| cx.notify()),
             cx.subscribe(&keys, |list, _, event: &KeyListEvent, cx| {
                 let KeyListEvent::ExportToHost { key, host } = event;
                 let model = list.model.read(cx);
@@ -192,6 +198,7 @@ impl HostList {
             editor: None,
             keys,
             identities,
+            snippets,
             port_authority,
             pending_cursor: None,
             host_keys: None,
@@ -231,6 +238,7 @@ impl HostList {
             Section::Hosts(Scope::Group(id)) => tree.get(*id).is_some(),
             Section::Tag(tag) => model.hosts().iter().any(|h| h.tags.contains(tag)),
             Section::Hosts(_)
+            | Section::Snippets
             | Section::Forwarding
             | Section::Keys
             | Section::Identities
@@ -250,13 +258,19 @@ impl HostList {
                 tag: Some(tag.clone()),
                 scope: Scope::All,
             },
-            Section::Forwarding | Section::Keys | Section::Identities | Section::Trash => {
-                HostQuery::default()
-            }
+            Section::Snippets
+            | Section::Forwarding
+            | Section::Keys
+            | Section::Identities
+            | Section::Trash => HostQuery::default(),
         };
         self.visible = if matches!(
             self.section,
-            Section::Forwarding | Section::Keys | Section::Identities | Section::Trash
+            Section::Snippets
+                | Section::Forwarding
+                | Section::Keys
+                | Section::Identities
+                | Section::Trash
         ) {
             Vec::new()
         } else {
@@ -353,6 +367,7 @@ impl HostList {
     fn nav_items(&self, cx: &App) -> Vec<NavItem> {
         let model = self.model.read(cx);
         let counts = nav::Counts {
+            snippets: model.snippets().len(),
             forward_rules: model.forward_rules().len(),
             keys: model.keys().len(),
             identities: model.identities().len(),
@@ -627,6 +642,7 @@ impl HostList {
         match self.section {
             Section::Keys => return self.keys.focus_handle(cx).focus(window),
             Section::Identities => return self.identities.focus_handle(cx).focus(window),
+            Section::Snippets => return self.snippets.focus_handle(cx).focus(window),
             Section::Forwarding => {
                 if let Some(page) = &self.port_authority {
                     return page.focus_handle(cx).focus(window);
@@ -895,6 +911,7 @@ impl Render for HostList {
             })
             .children(self.keys.read(cx).overlay())
             .children(self.identities.read(cx).overlay())
+            .children(self.snippets.read(cx).overlay())
             .children(
                 self.port_authority
                     .as_ref()
@@ -1104,6 +1121,7 @@ impl HostList {
             Section::Hosts(Scope::Recent) => "Recent".to_owned(),
             Section::Hosts(Scope::Group(id)) => tree.path(*id),
             Section::Tag(tag) => format!("#{tag}"),
+            Section::Snippets => "Snippets".to_owned(),
             Section::Forwarding => "Port forwarding".to_owned(),
             Section::Keys => "Keys".to_owned(),
             Section::Identities => "Identities".to_owned(),
@@ -1364,6 +1382,7 @@ impl HostList {
         match self.section {
             Section::Keys => return page.child(self.keys.clone()),
             Section::Identities => return page.child(self.identities.clone()),
+            Section::Snippets => return page.child(self.snippets.clone()),
             Section::Forwarding => {
                 if let Some(authority) = &self.port_authority {
                     return page.child(authority.clone());

@@ -112,6 +112,41 @@
     }
   },
   {
+    "context": "SnippetList",
+    "bindings": {
+      "down": "hosts::SelectNext",
+      "up": "hosts::SelectPrevious",
+      "home": "hosts::SelectFirst",
+      "end": "hosts::SelectLast",
+      "n": "snippets::NewSnippet",
+      "shift-n": "snippets::NewPackage",
+      "enter": "snippets::EditSnippet",
+      "e": "snippets::EditSnippet",
+      "f2": "snippets::EditSnippet",
+      "secondary-d": "snippets::DuplicateSnippet",
+      "delete": "snippets::DeleteSnippet",
+      "backspace": "snippets::DeleteSnippet",
+      "/": "hosts::FocusSearch"
+    }
+  },
+  {
+    "context": "SnippetSearch",
+    "bindings": {
+      "down": "hosts::FocusList",
+      "enter": "hosts::FocusList",
+      "escape": "hosts::ClearSearch"
+    }
+  },
+  {
+    "context": "SnippetEditor",
+    "bindings": {
+      "enter": "snippets::SaveSnippetEditor",
+      "secondary-enter": "snippets::SaveSnippetEditor",
+      "secondary-s": "snippets::SaveSnippetEditor",
+      "escape": "snippets::CancelSnippetEditor"
+    }
+  },
+  {
     "context": "PortAuthority",
     "bindings": {
       "down": "hosts::SelectNext",
