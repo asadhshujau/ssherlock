@@ -21,10 +21,10 @@ use crate::components::{InputKind, Tab, TabBar, TextInput, TextInputEvent};
 use crate::forwarding::ForwardsModel;
 use crate::hosts::{ConnectRequest, HostList, HostListEvent, HostsModel};
 use crate::notify;
-use crate::snippets::actions::RunSnippet;
+use crate::snippets::actions::{RunSnippet, SaveSelectionAsSnippet};
 use crate::snippets::{
-    SnippetLauncher, SnippetLauncherEvent, SnippetRun, SnippetRunRequest, VariablesEvent,
-    VariablesForm,
+    SnippetEditor, SnippetEditorEvent, SnippetEditorMode, SnippetLauncher, SnippetLauncherEvent,
+    SnippetRun, SnippetRunRequest, VariablesEvent, VariablesForm,
 };
 use crate::ssh::actions::QuickConnect;
 use crate::ssh::{ConnectOptions, QuickConnectBar, QuickConnectEvent, RemoteTerminal};
@@ -153,6 +153,8 @@ pub struct Pane {
     startup_form: Option<(Entity<VariablesForm>, WaitingConnect, Subscription)>,
     /// Further connections waiting to ask, oldest first.
     waiting: VecDeque<WaitingConnect>,
+    /// The form saving a terminal's selection as a snippet (SNIP-08).
+    snippet_editor: Option<(Entity<SnippetEditor>, Subscription)>,
     /// The hosts page, if saved hosts are set up (`HostsModel` installed).
     hosts: Option<(Entity<HostList>, Subscription)>,
     /// Whether the hosts page is in front rather than the active tab.
@@ -170,6 +172,9 @@ impl Focusable for Pane {
         }
         if let Some((form, _, _)) = &self.startup_form {
             return form.focus_handle(cx);
+        }
+        if let Some((editor, _)) = &self.snippet_editor {
+            return editor.focus_handle(cx);
         }
         if let Some(hosts) = self.visible_hosts() {
             return hosts.focus_handle(cx);
@@ -197,6 +202,7 @@ impl Pane {
             snippet_launcher: None,
             startup_form: None,
             waiting: VecDeque::new(),
+            snippet_editor: None,
             hosts,
             is_showing_hosts: false,
             focus_handle: cx.focus_handle(),
@@ -551,6 +557,81 @@ impl Pane {
         self.focus_active(window, cx);
     }
 
+    /// Opens the snippet form holding the active terminal's selection.
+    fn save_selection(
+        &mut self,
+        _: &SaveSelectionAsSnippet,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.visible_hosts().is_some() {
+            return;
+        }
+        let Some(request) = self
+            .tabs
+            .active()
+            .and_then(|tab| tab.view.terminal(cx))
+            .and_then(|terminal| terminal.read(cx).selected_text())
+        else {
+            return;
+        };
+        // Resolves as soon as the terminal's task answers, or with `None` if it stops.
+        cx.spawn_in(window, async move |this, cx| {
+            let text = request.await;
+            let opened = this.update_in(cx, |pane, window, cx| {
+                match text.filter(|text| !text.trim().is_empty()) {
+                    Some(text) => pane.open_snippet_editor(text, window, cx),
+                    None => notify::info("Select the commands to save first", cx),
+                }
+            });
+            if opened.is_err() {
+                tracing::debug!("pane closed before the selection was read");
+            }
+        })
+        .detach();
+    }
+
+    /// Opens the form for a new snippet whose script starts as `script`.
+    pub fn open_snippet_editor(
+        &mut self,
+        script: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(model) = HostsModel::global(cx) else {
+            return;
+        };
+        let editor = cx.new(|cx| {
+            SnippetEditor::new(
+                model,
+                SnippetEditorMode::New {
+                    package: None,
+                    script,
+                },
+                window,
+                cx,
+            )
+        });
+        let subscription = cx.subscribe_in(
+            &editor,
+            window,
+            |pane, _, event: &SnippetEditorEvent, window, cx| {
+                pane.snippet_editor = None;
+                if let SnippetEditorEvent::Done(Some(_)) = event {
+                    notify::info("Saved to your snippets", cx);
+                }
+                pane.focus_active(window, cx);
+            },
+        );
+        self.snippet_editor = Some((editor, subscription));
+        cx.notify();
+    }
+
+    /// Whether the snippet form is open over the pane.
+    pub fn is_snippet_editor_open(&self) -> bool {
+        self.snippet_editor.is_some()
+    }
+
     /// Whether the snippet list (or a snippet's variables form) is open over a tab.
     pub fn is_snippet_launcher_open(&self) -> bool {
         self.snippet_launcher.is_some()
@@ -856,6 +937,7 @@ impl Render for Pane {
             .on_action(cx.listener(Self::rename_tab))
             .on_action(cx.listener(Self::quick_connect))
             .on_action(cx.listener(Self::run_snippet))
+            .on_action(cx.listener(Self::save_selection))
             .on_action(cx.listener(Self::show_hosts))
             .on_action(cx.listener(Self::pin_tab))
             .relative()
@@ -915,6 +997,9 @@ impl Render for Pane {
             })
             .when_some(self.startup_form.as_ref(), |d, (form, _, _)| {
                 d.child(form.clone())
+            })
+            .when_some(self.snippet_editor.as_ref(), |d, (editor, _)| {
+                d.child(editor.clone())
             })
     }
 }
@@ -1482,6 +1567,71 @@ mod tests {
         });
         assert_eq!(*typed.lock().unwrap(), "cd /var/www\r");
         let _ = std::fs::remove_dir_all(&dir);
+        drop(runtime);
+    }
+
+    /// SNIP-08: text selected in a terminal opens the snippet form as its script.
+    #[gpui::test]
+    fn the_selection_is_saved_as_a_snippet(cx: &mut TestAppContext) {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        cx.update(|cx| {
+            crate::keymap::init(cx);
+            cx.set_global(crate::runtime::TokioHandle::new(runtime.handle().clone()));
+        });
+        let (pane, model, cx) = pane_with_hosts(&[], cx);
+        // The tab's program prints a command, then waits.
+        cx.update(|_, cx| {
+            cx.set_global(DefaultShell(ShellConfig {
+                program: ShellProgram::Command {
+                    program: "/bin/sh".into(),
+                    args: vec!["-c".into(), "printf 'uptime -p'; exec cat".into()],
+                },
+                ..ShellConfig::default()
+            }));
+        });
+        cx.dispatch_action(NewTab);
+        let terminal = pane.read_with(cx, |p, cx| {
+            p.tabs.active().and_then(|t| t.view.terminal(cx)).unwrap()
+        });
+        let grid = |cx: &mut VisualTestContext| terminal.read_with(cx, |t, _| t.grid_bounds());
+        crate::forwarding::test_support::wait_until(cx, "the grid", |cx| grid(cx).is_some());
+        // Time for the program's output to reach the screen.
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        cx.run_until_parked();
+
+        // Nothing selected: nothing to save.
+        cx.dispatch_action(SaveSelectionAsSnippet);
+        cx.run_until_parked();
+        assert!(!pane.read_with(cx, |p, _| p.is_snippet_editor_open()));
+
+        // A drag across the first row selects the command.
+        let bounds = grid(cx).unwrap();
+        let row = bounds.origin.y + gpui::px(4.);
+        let start = gpui::point(bounds.origin.x + gpui::px(1.), row);
+        let end = gpui::point(bounds.origin.x + gpui::px(400.), row);
+        cx.simulate_mouse_down(start, gpui::MouseButton::Left, gpui::Modifiers::none());
+        cx.simulate_mouse_move(end, Some(gpui::MouseButton::Left), gpui::Modifiers::none());
+        cx.simulate_mouse_up(end, gpui::MouseButton::Left, gpui::Modifiers::none());
+        cx.run_until_parked();
+        cx.dispatch_action(SaveSelectionAsSnippet);
+        crate::forwarding::test_support::wait_until(cx, "the snippet form", |cx| {
+            pane.read_with(cx, |p, _| p.is_snippet_editor_open())
+        });
+        cx.simulate_input("Uptime");
+        cx.simulate_keystrokes("secondary-enter");
+        cx.run_until_parked();
+        assert!(!pane.read_with(cx, |p, _| p.is_snippet_editor_open()));
+        let saved = model
+            .read_with(cx, |m, _| m.snippets().first().cloned())
+            .unwrap();
+        assert_eq!(
+            (saved.title(), saved.script.as_str()),
+            ("Uptime", "uptime -p")
+        );
         drop(runtime);
     }
 
